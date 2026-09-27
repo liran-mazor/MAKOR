@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Data & artifacts (never commit raw filings or weights)
+data/raw/
+data/processed/
+checkpoints/
+outputs/
+wandb/
+*.safetensors
+*.bin
+*.gguf
