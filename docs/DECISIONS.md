@@ -1,0 +1,112 @@
+# Decisions
+
+One entry per decision: what we chose, why, and what we rejected. Newest at the bottom.
+Papers are cited by arXiv ID.
+
+---
+
+## D1 — Repo layout: `src/` package (2026-09-27)
+
+**Chose:** importable code in `src/slim/{data,sandbox,rewards,train,eval}/`; `configs/`, `runs/`, `tests/`, `docs/`, `results/` at the root; `data/` gitignored.
+
+**Why:** every serious post-training repo ships a real package, not loose scripts. Of 8 lab repos checked, about half use `src/` (OLMo-core, open-r1, prime-rl) and half a root package (TRL, verl, open-instruct). We picked `src/` because tests then import the *installed* package, which catches missing files and dependencies before they fail on a rented GPU box. It is also uv's default.
+
+**Rejected:** flat `data/ train/ eval/` scripts, which lead to duplicated helpers and import hacks later.
+
+## D2 — Python tooling (2026-09-27)
+
+**Chose:** uv + `uv.lock`, ruff (lint + format) via pre-commit, pytest, Python 3.12.
+
+**Why:** most reference repos use uv and ruff. uv rebuilds the environment in seconds on a fresh GPU box. We chose 3.12 because vLLM and PyTorch CUDA wheels reach new Python versions late.
+
+**Rejected:** conda (not needed, since PyTorch wheels bundle CUDA) and poetry (slower; the field has moved to uv). Type checking in CI is deferred.
+
+## D3 — Experiment tracking and logging (2026-09-27)
+
+**Chose:** Weights & Biases.
+- Every run logs its config, commit SHA and seed.
+- Scalar metrics are logged every step.
+- **All** RL rollouts are written to gzipped JSONL on disk (~300 MB/run), then synced to a private HF dataset when the run ends. `runs/grpo.sh` does the sync automatically.
+- A W&B table of 16 rollouts is logged every 10 steps, for browsing.
+- Per-question eval outputs for every model are also saved under `results/`.
+- Tokens and latency are logged per task.
+
+**Why:** W&B Reports give a public page with live charts next to text, and it becomes the backbone of the final write-up. Logging everything from day one means evidence like reward-hack examples and per-question errors can't be lost when a rented box is wiped.
+
+**Rejected:**
+- MLflow (you host the server yourself)
+- Trackio (newer, no Reports equivalent)
+- TensorBoard (local only)
+
+## D4 — License: Apache-2.0 (2026-09-27)
+
+**Why:** a permissive license with a patent-retaliation clause, matching the upstream models (Qwen, DictaLM). It covers code only; the filing data falls under TASE/MAGNA terms (see `DATA_CARD.md`).
+
+**Rejected:** MIT (fine, but no patent clause) and no license (legally blocks reuse).
+
+## D5 — Documentation (2026-09-27)
+
+**Chose:** the repo holds everything a reviewer must trust:
+- `README.md`
+- `DECISIONS.md`
+- `EVAL_PROTOCOL.md`
+- `COST_MODEL.md`
+- `REWARD_HACKS.md`
+- `DATA_CARD.md`
+- a model card on the HF model page
+
+Personal notes (learning log, task board, drafts) live outside the repo and link here rather than copying.
+
+**Why:** versioned next to the code, so the rules provably existed before the results.
+
+## D6 — Report charts (2026-09-27)
+
+**Chose:** three charts.
+1. **Accuracy vs $/1K tasks.** The headline: SLiM-1.7B, SLiM-4B and GPT-5.5 as points.
+2. **Accuracy vs training compute (GPU-hours).** Evaluate checkpoints of a single RL run on the dev set, then fit a sigmoid and report its asymptote (ScaleRL, 2510.13786).
+3. **Accuracy vs training-data size.** Separate runs on 10/25/50/100% of the training questions, each trained to convergence. Fit `err = k·D^(−β) + floor` (2402.04177, 2512.08894).
+
+**Rules:**
+- Scaling curves use the dev split only. The test set is used once, at the end.
+- Extrapolate at most ~10× past measured points (shown dashed). Anything further is stated only as the fitted asymptote.
+- Model size (1.7B vs 4B) is two points and is not fitted.
+
+**Rejected:** accuracy vs samples per question (majority vote). Out of scope.
+
+**Cost:** chart 3 needs ~4 RL runs, estimated at +$200–300 (not yet benchmarked).
+
+## D7 — Results-table metrics (2026-09-27)
+
+**Chose:** six metrics per model:
+1. accuracy (numeric match within tolerance)
+2. citation accuracy (the cited page/row contains the value)
+3. hallucination rate
+4. $/1K tasks
+5. latency (p50/p95)
+6. tool calls per answer
+
+About 10% of test questions are deliberately unanswerable from the filing. Answering them with anything other than "not in the report" counts as a hallucination.
+
+**Why:** accuracy and cost carry the claim. Citation accuracy and hallucination rate carry trust. Without unanswerable questions, a model that always answers looks perfect.
+
+**Logged but not tabled:** tokens per answer (folded into cost) and Hebrew-answer rate. Both stay in the logs for failure analysis.
+
+## D8 — No GSM8K warmup (2026-09-27)
+
+**Chose:** drop the GSM8K GRPO warmup. The pipeline smoke test becomes a short RL run on a slice of our own dev questions.
+
+**Why:**
+- Qwen3-4B already solves about 90% of GSM8K. When most GRPO groups get the same reward on every sample, the gradient carries almost no signal.
+- Qwen models also improve on math under random rewards (Shao et al., 2506.10947), so a warmup gain would prove little.
+
+## D9 — Both models, scaling on the winner (2026-09-27)
+
+**Chose:** Qwen3-4B and DictaLM-3.0-1.7B both get a baseline eval, SFT, and one full RL run, so each is a point on chart 1. The scaling curves (charts 2–3) run on the stronger model. DictaLM gets its own curves (~+$250, rough) only if its chart-1 point lands close to Qwen's.
+
+**Why:** a Hebrew-specialist vs generalist comparison at ~1.2× the cost instead of ~2×. The model pick is left to the phase-3 baseline eval, not a guess.
+
+## D10 — Timeline (2026-09-27)
+
+**Chose:** public report in May 2027; phase dates in `README.md`. A thin end-to-end slice (~30 questions) must run by ~Dec 2026, before heavy data collection continues.
+
+**Why:** data work is where solo projects stall. The slice shows which data problems actually hurt, and the data-scaling chart (D6) shows when more data stops paying.
