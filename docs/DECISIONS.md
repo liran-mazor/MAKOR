@@ -118,3 +118,16 @@ About 10% of test questions are deliberately unanswerable from the filing. Answe
 **If triggered:** mix in ~20–30% general Hebrew text to limit forgetting, and exclude every test-period filing (after Aug 2026) from the corpus. Report it as an ablation (with vs without continued pretraining) on the same model. Estimated cost ~$50–100.
 
 **Why:** the retrieval tool already puts the relevant page in context, so the expected gain is small. General base + SFT/RL + retrieval is the industry default; BloombergGPT (2303.17564) was matched by general models. Adding it upfront also costs time and confounds the Qwen vs DictaLM comparison.
+
+## D12 — Task scope: lookup + computed metrics (2026-09-28)
+
+**Chose:** narrow "financial report QA" to one analyst workflow, with per-axis accuracy reported:
+1. **Grounded lookup** (core): a figure from the filing, with page/row citation, or "not in the report". Hebrew-specific hard parts: RTL tables, באלפי ש"ח scaling, parenthesized negatives, restated columns.
+2. **Computed metrics** (core, headline claim): figures not printed in the filing, e.g. Q3 = 9-month − 6-month, YoY change, margins.
+3. **Tie-out checks** (stretch): e.g. do segments sum to total revenue? Needs a separate pipeline of injected errors with balanced labels.
+
+Avoid: forecasting, fraud judgment, narrative "why" questions, multi-year cross-company questions.
+
+**Extra baseline rows:** a deterministic parser (pandas/regex), and GPT-5.5 with the full filing in context (report its best setup).
+
+**Why:** a specialist is narrow by definition, and verifiable numeric answers give a clean RL reward. The frontier gap is largest when formulas are implicit (FinIndices, 2607.28661). Lookup alone is likely parity at lower cost, not a win. The parser row answers "would a script beat every LLM here?". Other citations from the scoping research (FinSheet-Bench 2603.07316, Fin-RATE 2602.07294, FinVerBench 2605.29586) came from search snippets and must be read before they're cited in the report.
