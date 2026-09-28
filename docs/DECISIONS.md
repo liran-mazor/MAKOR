@@ -110,3 +110,11 @@ About 10% of test questions are deliberately unanswerable from the filing. Answe
 **Chose:** public report in May 2027; phase dates in `README.md`. A thin end-to-end slice (~30 questions) must run by ~Dec 2026, before heavy data collection continues.
 
 **Why:** data work is where solo projects stall. The slice shows which data problems actually hurt, and the data-scaling chart (D6) shows when more data stops paying.
+
+## D11 — Continued pretraining: parked, conditional (2026-09-28)
+
+**Chose:** no continued pretraining on MAGNA text by default. Revisit in phase 4 only if the phase-3 failure analysis shows domain-language errors (e.g. confusing רווח כולל with רווח נקי), not math or table-reading errors.
+
+**If triggered:** mix in ~20–30% general Hebrew text to limit forgetting, and exclude every test-period filing (after Aug 2026) from the corpus. Report it as an ablation (with vs without continued pretraining) on the same model. Estimated cost ~$50–100.
+
+**Why:** the retrieval tool already puts the relevant page in context, so the expected gain is small. General base + SFT/RL + retrieval is the industry default; BloombergGPT (2303.17564) was matched by general models. Adding it upfront also costs time and confounds the Qwen vs DictaLM comparison.
