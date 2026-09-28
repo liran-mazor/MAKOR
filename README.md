@@ -13,17 +13,17 @@ Within X points of GPT-5.5 on a held-out Hebrew filings set, at a fraction of th
 - `Qwen3-4B` vs `DictaLM-3.0-1.7B` (Hebrew-native)
 - Versions: `SLiM-Fin-1.7B`, `SLiM-Fin-4B`
 
-## Roadmap (target: public report, May 2027)
+## Roadmap (target: public report, ~May 2027; dates are estimates, exit criteria are fixed — D13)
 
 | # | Phase | When |
 |---|---|---|
-| 0 | **Setup:** repo, tooling, eval rules | Oct 2026 |
-| 1 | **Data:** MAGNA filings → tables → QA with computed answers; thin end-to-end slice (~30 Qs) | Nov–Dec 2026 |
-| 2 | **Tools:** sandboxed Python + per-filing search | Dec 2026 |
-| 3 | **Baseline:** both base models and GPT-5.5 through the same harness | Jan 2027 |
+| 0 | **Setup:** repo, tooling, eval rules | Sep 2026 (done) |
+| 1 | **Data:** MAGNA filings → tables → QA with computed answers; thin end-to-end slice (~50 dev Qs) first; test set frozen ~Jan 15 | Oct 2026–Jan 2027 |
+| 2 | **Tools:** sandboxed Python + per-filing search (slice version first) | Oct–Dec 2026 |
+| 3 | **Baseline:** both base models and GPT-5.5 through the same harness; gap check on the slice in Nov | Nov 2026, Jan 2027 |
 | 4 | **SFT:** tool-call format, both models | Feb 2027 |
 | 5 | **RL (GRPO):** multi-turn, capped turns; compute and data scaling curves | Mar–Apr 2027 |
-| 6 | **Final eval + cost:** test set once, paired CIs, $/1K tasks, latency | Apr 2027 |
+| 6 | **Final eval + cost:** test set once, paired CIs, $/1K tasks, latency | May 2027 |
 | 7 | **Report:** wins, losses, reward hacks found | May 2027 |
 
 ## Layout

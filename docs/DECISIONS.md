@@ -131,3 +131,11 @@ Avoid: forecasting, fraud judgment, narrative "why" questions, multi-year cross-
 **Extra baseline rows:** a deterministic parser (pandas/regex), and GPT-5.5 with the full filing in context (report its best setup).
 
 **Why:** a specialist is narrow by definition, and verifiable numeric answers give a clean RL reward. The frontier gap is largest when formulas are implicit (FinIndices, 2607.28661). Lookup alone is likely parity at lower cost, not a win. The parser row answers "would a script beat every LLM here?". Other citations from the scoping research (FinSheet-Bench 2603.07316, Fin-RATE 2602.07294, FinVerBench 2605.29586) came from search snippets and must be read before they're cited in the report.
+
+## D13 — Slice first, parallel tracks, fixed exit criteria (2026-09-28)
+
+**Chose:** replaces the D10 sequencing. First build a thin end-to-end slice in October: ~20 filings, ~50 hand-written dev questions, basic search + python tools, the harness, a grader, then GPT-5.5, Qwen3-4B and DictaLM scored on it (gap check, Nov). After that, data, tools and harness grow in parallel. The held-out test set is frozen ~Jan 15, 2027. Phase dates are estimates reviewed monthly; each phase's exit criterion is fixed (e.g. "SFT beats the untrained model on dev, CI excludes zero").
+
+**Rules:** the slice uses dev questions only; they never move into the test set. The held-out set is written separately from what the slice revealed, then frozen. The slice's subprocess sandbox is dev-only and must be replaced before any RL rollouts.
+
+**Why:** the biggest risk is the thesis, not the engineering. If the untrained small model already scores ~95%, or GPT-5.5 leaves no gap, or the small model is near 0%, we learn it in weeks and move the scope (D12) instead of in February. Cost: some slice code is rewritten, and parallel tracks are harder to juggle solo. 50 questions give a CI of roughly ±13 points, so the slice sizes the gap, not the final number.
