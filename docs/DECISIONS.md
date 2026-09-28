@@ -139,3 +139,9 @@ Avoid: forecasting, fraud judgment, narrative "why" questions, multi-year cross-
 **Rules:** the slice uses dev questions only; they never move into the test set. The held-out set is written separately from what the slice revealed, then frozen. The slice's subprocess sandbox is dev-only and must be replaced before any RL rollouts.
 
 **Why:** the biggest risk is the thesis, not the engineering. If the untrained small model already scores ~95%, or GPT-5.5 leaves no gap, or the small model is near 0%, we learn it in weeks and move the scope (D12) instead of in February. Cost: some slice code is rewritten, and parallel tracks are harder to juggle solo. 50 questions give a CI of roughly ±13 points, so the slice sizes the gap, not the final number.
+
+## D14 — Model pick rule, set before any numbers (2026-09-28)
+
+**Chose:** the Nov slice gap check scores four candidates in the same harness: Qwen3-4B, Qwen3-1.7B, Qwen3-0.6B, DictaLM-3.0-1.7B. Pick the smallest model that scores clearly above zero and is within noise of the best. If the gaps are unclear, carry two candidates to the Jan baseline. Amends D9: the fixed pair becomes the two survivors; DictaLM stays if it survives.
+
+**Why:** written before any results so the choice can't drift toward a favorite. GRPO needs some correct rollouts to learn from, so near-zero models are out. Smaller is the stronger thesis claim and cheaper per 1K tasks. Qwen3-1.7B vs DictaLM-1.7B isolates Hebrew-specialist vs generalist at equal size. 50 dev questions give roughly ±13 points of noise, so only large gaps decide.
