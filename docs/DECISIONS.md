@@ -75,6 +75,8 @@ Personal notes (learning log, task board, drafts) live outside the repo and link
 
 **Cost:** chart 3 needs ~4 RL runs, estimated at +$200–300 (not yet benchmarked).
 
+**Amended 2026-11-16 (D38):** chart 1 is no longer the headline. GPT-5.5 is a reference point on it, priced at list from logged tokens.
+
 ## D7 — Results-table metrics (2026-09-27)
 
 **Chose:** six metrics per model:
@@ -111,7 +113,7 @@ About 10% of test questions are deliberately unanswerable from the filing. Answe
 
 **Why:** data work is where solo projects stall. The slice shows which data problems actually hurt, and the data-scaling chart (D6) shows when more data stops paying.
 
-## D11 — Continued pretraining: parked, conditional (2026-09-28)
+## D11 — Continued pretraining: parked, conditional (2026-09-28) — superseded by D17 and D26
 
 **Chose:** no continued pretraining on MAGNA text by default. Revisit in phase 4 only if the phase-3 failure analysis shows domain-language errors (e.g. confusing רווח כולל with רווח נקי), not math or table-reading errors.
 
@@ -132,6 +134,8 @@ Avoid: forecasting, fraud judgment, narrative "why" questions, multi-year cross-
 
 **Why:** a specialist is narrow by definition, and verifiable numeric answers give a clean RL reward. The frontier gap is largest when formulas are implicit (FinIndices, 2607.28661). Lookup alone is likely parity at lower cost, not a win. The parser row answers "would a script beat every LLM here?". Other citations from the scoping research (FinSheet-Bench 2603.07316, Fin-RATE 2602.07294, FinVerBench 2605.29586) came from search snippets and must be read before they're cited in the report.
 
+**Amended 2026-11-16 (D38):** the GPT-5.5 full-filing row is dropped; GPT-5.5 runs only through the shared harness.
+
 ## D13 — Slice first, parallel tracks, fixed exit criteria (2026-09-28)
 
 **Chose:** replaces the D10 sequencing. First build a thin end-to-end slice in October: ~20 filings, ~50 hand-written dev questions, basic search + python tools, the harness, a grader, then GPT-5.5, Qwen3-4B and DictaLM scored on it (gap check, Nov). After that, data, tools and harness grow in parallel. The held-out test set is frozen ~Jan 15, 2027. Phase dates are estimates reviewed monthly; each phase's exit criterion is fixed (e.g. "SFT beats the untrained model on dev, CI excludes zero").
@@ -140,8 +144,329 @@ Avoid: forecasting, fraud judgment, narrative "why" questions, multi-year cross-
 
 **Why:** the biggest risk is the thesis, not the engineering. If the untrained small model already scores ~95%, or GPT-5.5 leaves no gap, or the small model is near 0%, we learn it in weeks and move the scope (D12) instead of in February. Cost: some slice code is rewritten, and parallel tracks are harder to juggle solo. 50 questions give a CI of roughly ±13 points, so the slice sizes the gap, not the final number.
 
+**Amended 2026-11-16 (D38):** GPT-5.5 is scored on the slice as a reference (ceiling and gold-label check), not as the model to beat.
+
 ## D14 — Model pick rule, set before any numbers (2026-09-28)
 
-**Chose:** the Nov slice gap check scores four candidates in the same harness: Qwen3-4B, Qwen3-1.7B, Qwen3-0.6B, DictaLM-3.0-1.7B. Pick the smallest model that scores clearly above zero and is within noise of the best. If the gaps are unclear, carry two candidates to the Jan baseline. Amends D9: the fixed pair becomes the two survivors; DictaLM stays if it survives.
+**Chose:** the Nov slice gap check scores six candidates in the same harness: Qwen3-8B, Qwen3-4B, Qwen3-1.7B, Qwen3-0.6B, Qwen3.5-4B, DictaLM-3.0-1.7B. Pick the smallest model that scores clearly above zero and is within noise of the best. If the gaps are unclear, carry two candidates to the Jan baseline. Amends D9: the fixed pair becomes the two survivors; DictaLM stays if it survives.
 
 **Why:** written before any results so the choice can't drift toward a favorite. GRPO needs some correct rollouts to learn from, so near-zero models are out. Smaller is the stronger thesis claim and cheaper per 1K tasks. Qwen3-1.7B vs DictaLM-1.7B isolates Hebrew-specialist vs generalist at equal size. 50 dev questions give roughly ±13 points of noise, so only large gaps decide.
+
+**Amended 2026-10-03:** Qwen3-8B added as a fifth candidate, still before any results. The published small-model RL agents closest to this task used 8B or larger (ART-E at 14B; Table-R1, arXiv 2506.06137, at 8B), so 4B and below is unproven for multi-turn tool use. The rule is unchanged: 8B is picked only if the smaller models are clearly behind it.
+
+**Amended 2026-11-01:** Qwen3.5-4B (Apache-2.0) added as a sixth candidate, still before any results, so the report can answer whether the newer generation already does this untrained. One model, not the 2B/4B/9B ladder: 50 questions cannot separate more candidates at this noise. Text only; D25 still applies. Checked: registered in vLLM, Transformers and TRL's chat templates; community AWQ 4-bit builds exist. Not run end to end, so a GRPO and AWQ smoke test comes before any Qwen3.5 run. Known open bug: TRL `parse_response` can file tool calls under reasoning when earlier assistant turns have none (trl#8050).
+
+## D15 — Slice filings: 15 from Maya, manifest committed (2026-09-29)
+
+**Chose:** amends D13's "~20 filings". The slice uses 15 filings: 10 annual + 5 quarterly, from 14 financial companies (banks, insurers, credit-card and investment houses; the model targets financial companies), downloaded by hand from Maya. The TASE terms are checked before any questions are published. 50 dev questions: 3 per filing (2 lookups, 1 computed) = 45, plus 5 unanswerable spread over 5 different filings. PDFs live in `data/raw/` (gitignored), named `<company>_<year>_<FY|Q1|Q2|Q3>.pdf`. A committed `data/manifest.csv` records company, TASE security number, period, publication date (with its source: Maya, or the approval date printed in the PDF), Maya URL and SHA256 per file. Phoenix (the author's employer) is included like any other company: its filings are public.
+
+**Why:** 15 filings × 3 questions + 5 unanswerable reaches 50 without spreading the labeling thin. Quarterlies are in because the held-out test set (filings after Aug 2026) is mostly quarterly; an annual-only dev set would test a different document type. The manifest makes the dataset reproducible without redistributing filings. Phoenix was first excluded as a conflict-of-interest risk, then kept (2026-10-01): the data rule is public-only, and these filings are public.
+
+**Amended 2026-10-08:** all 45 answerable slice questions are computed, 3 per filing; no standalone lookups (was 2 lookups + 1 computed). A computed question already contains the lookup, and the transcripts log whether the gold page was retrieved (D18), so a wrong answer can still be split into finding vs computing. Plain lookups looked too easy to leave a gap between models. Every computed question must combine numbers from at least two different tables or pages (decided 2026-10-08); single-table sums, ratios and growth rates are out as too close to a lookup. Named ratios (ROE, cost-income) are allowed only when the filing defines them, so grading is not disputed. Known risk: small models may score near zero on these, which the gap check (D14) will show. In the slice each question uses exactly two sources; three-source questions are added after the gap check, when the dev set grows to at most 200 questions. The three questions written under the old split were discarded. D12's task scope is unchanged; this only sets the slice mix. Unanswerable questions rise from 5 to 15, one per filing, because 5 cannot measure a hallucination rate; the slice is now 60 questions (45 computed + 15 unanswerable), 4 per filing.
+
+## D16 — Reasoning mode: on by default, its cost measured (2026-10-01)
+
+**Chose:** both models run with their built-in thinking mode (Qwen3 thinking, `DictaLM-3.0-1.7B-Thinking`). Phase 3 measures each model with thinking on vs off: accuracy against output tokens. GRPO (phase 6) adds a length penalty, and thinking tokens count toward $/1K tasks.
+
+**Why:** GRPO with verifiable rewards is the DeepSeek-R1 recipe (2501.12948), but RL mostly sharpens reasoning the base already has rather than adding new capacity (Yue et al., 2504.13837). Thinking tokens are output tokens, so unmeasured reasoning would quietly erode the cost claim.
+
+## D17 — Full-lifecycle ablation ladder; supersedes D11 (2026-10-01)
+
+**Chose:** the project shows every stage of a company model's life, each as one measured rung on the picked model (D14): base → +continued pretraining → +SFT (distillation) → +GRPO → quantized and served. Two new phases: **4 · Continued pretraining** and **7 · Serving**. The roadmap becomes 0 Setup, 1 Data, 2 Tools, 3 Baseline, 4 Continued pretraining, 5 SFT, 6 RL, 7 Serving, 8 Final eval, 9 Report.
+- **Continued pretraining:** Hebrew financial text (pre-test-period filings and public regulator publications), mixed with 20–30% general Hebrew text to limit forgetting, no test-period text (after Aug 2026). Budget ~$50–100. SFT runs on both the base and the continued-pretraining checkpoint, and the better one goes to RL.
+- **SFT as distillation:** train on correct multi-turn trajectories (tool calls + cited answers) from a teacher, kept only when graded correct. Teacher: an open-weight model with a permissive license, because GPT-5.5 hides its reasoning and its terms restrict training competing models (verify both in phase 5).
+- **Serving:** quantize the final model (e.g. AWQ/FP8), serve it with vLLM, report the accuracy lost to quantization, latency, throughput and $/1K tasks.
+- Every rung is scored on dev while building, and on the test set only in the single final eval (EVAL_PROTOCOL).
+
+**Why:** the goal of the project is to show the whole lifecycle, training and inference, not one technique. The claim to prove is that value now comes from adapting models to a business, not from scaling general pretraining, so each stage has to show what it bought and what it cost. Four stages done rigorously beat seven done halfway. D11's reasoning (expected gain small) still holds; that's why it's measured as an ablation, and a null result is a valid finding.
+
+## D18 — Lifecycle logging and the ladder chart; extends D3 and D6 (2026-10-01)
+
+**Chose:** anything that can be recomputed later from saved inputs is not logged separately. Everything a run produces only once is captured from the first run:
+- **Checkpoints:** every rung's weights, plus RL checkpoints at fixed step intervals, pushed to a private HF repo (chart 2 can't be drawn without them). The RL run is also saved before any training and halfway through the first pass over the training questions, so the steep start of the curve is not a single jump; the interval after that is set in phase 6, once the number of passes is known (added 2026-10-03).
+- **Full transcripts** for every eval and rollout: thinking text, tool calls, sandbox code + stdout/errors, retrieved chunks (and whether the gold page was among them), and the reward split into its components (answer, citation, format).
+- **Teacher data (SFT):** every trajectory, including rejected ones, with the teacher's pass rate and API cost.
+- **GPT-5.5 baseline:** every prompt version tried with its dev score (evidence the baseline is fair), the exact model snapshot, sampling settings and raw responses.
+- **RL health:** KL, entropy, response length, and the share of groups where every sample got the same reward (those give GRPO no signal).
+- **Thinking tokens** logged separately from answer tokens (D16).
+- **Real cost per run:** GPU type, $/hr, wall-clock time, and failed or aborted runs too, so the total spend is honest.
+- **Data:** a hash of the dataset each run used, the continued-pretraining corpus manifest (sources, token counts, proof of no test-period text), and loss on held-out general Hebrew (forgetting check).
+- **Serving:** quantization config and calibration data, raw per-request load-test logs, vLLM version.
+
+Adds a fourth report chart, the **ladder chart**: one bar per lifecycle rung (D17), showing accuracy gained (with CI) and the $ spent to produce it.
+
+**Why:** none of this can be recreated once a rented box is wiped or an API snapshot is retired, and the lifecycle story (D17) needs a gain and a cost for every rung.
+
+## D19 — RL method: GRPO with checker rewards, not PPO or DPO (2026-10-03)
+
+**Chose:** phase 6 is reinforcement learning with verifiable rewards (RLVR, the term from Tülu 3, 2411.15124): the reward comes from an automatic checker (answer correct, citation correct, format valid), not from human preference. The algorithm is GRPO (DeepSeekMath, 2402.03300). GRPO was the plan from the start; this entry writes down why.
+
+**Why:**
+- **Not PPO (1707.06347):** PPO needs a critic, a second network trained to predict how good a rollout will be. GRPO samples several rollouts per question and uses the group's mean reward as the baseline, so there is no critic to hold in memory or train. It is cheaper than PPO, not cheap: generating the rollouts (search, tool calls, answer) is still the main cost of the phase.
+- **Not DPO (2305.18290):** DPO learns from fixed pairs of a preferred and a rejected answer. It fits tasks with no checker, only preferences (tone, style). Here every answer can be checked directly, so pairs add nothing, and DPO never lets the model act: it would not practice searching and computing with the tools.
+
+## D20 — Slice tools, source kinds, and how the parser is chosen (2026-10-09)
+
+**Chose:**
+- **Tools:** three, the same for every model including GPT-5.5: `search` (query → top pages with report, page number, snippet), `read_page` (report + page → that page's text and tables), `python` (sandbox). The final answer is a fixed form: value, unit, pages cited, or "not in the report". A `get_cell` tool (code that returns the value at a named row and column) is held back: first score the models without it, then run one comparison with it switched on.
+- **Source kinds:** most gold values come from tables. At most one value per question may come from a paragraph, footnote or chart, and about 9 of the 45 computed questions do. The kind is tagged in the `notes` column.
+- **Image-only values:** two Menora questions (ids 37, 38) take values from charts that are images with no text layer (checked 2026-10-09: the numbers are absent from the PDF text). They stay in the slice, tagged, and results are shown with and without them.
+- **Parser:** chosen in phase 2, before any model runs, by checking each parser's output against the verified gold cells (page, row, column, value): value found, value beside its row label, full cell correct. Reported per source kind, with cost per page. Candidates: the PDF text layer alone, and the text layer plus a vision parser on pages whose images carry no text. Each model then answers the dev questions once, on the chosen parse.
+
+**Why:** few tools keep the choice space small for a 2 to 8B model and keep the result about the model. `get_cell` removes the row-and-column reading the project wants to show, and needs every Hebrew table rebuilt as a reliable grid, so it is measured as a comparison ("what tools buy against what training buys"), not assumed. Real filings put some numbers only in prose and charts, so a tables-only slice would overstate real accuracy; the cap of one per question keeps failures attributable. Choosing the parser against gold cells separates "which parser" from "which model" and costs no model runs. No public parsing benchmark covers Hebrew (OmniDocBench is English and Chinese, olmOCR-Bench English, MDPBench has Arabic as its only right-to-left script; checked 2026-10-09), so the cell check doubles as a small Hebrew parser comparison in the report.
+
+**Open:** the parser runs offline, never sees a question, and its cost goes into the cost claim. If a vision model does the parsing, the report says so, and it must also state whether GPT-5.5 was given page images, since it can read them natively.
+
+## D21 — Phase 1 split into 1 and 1b (2026-10-16)
+
+**Chose:** amends D13's Phase 1 exit. Phase 1 (Data) now ends when the slice is done: 15 filings and 60 checked dev questions (D15), reached 2026-10-15. A new Phase 1b (Scale and freeze), planned for Dec to ~15 Jan, grows the dev set (at most 200 questions, D15) and writes and freezes the held-out test set. Its exit is D13's: the test set is frozen ~15 Jan, and the TASE terms were read before any download.
+
+**Why:** the slice had to finish first so tools and the gap check (D13) could start in October, while the test set can only be written after the slice has shown which data problems hurt. One phase with a January exit would stay open through all of phase 2 and most of phase 3. The test-set rules are unchanged.
+
+## D22 — Parser matching rule, set before any parser output (2026-10-16)
+
+**Chose:** each parser is scored on the 90 gold cells at three levels, counted only on the gold page and on the same copy of the value: (1) **found**: the gold value as printed (no unit or scale conversion; parentheses, trailing minus and percent-sign placement accepted; invisible direction marks stripped); (2) **beside its label**: the full normalized row label is in the gold table, and no other label sits between it and the value (a wrapped label counts as one); (3) **full cell**: levels 1 and 2 plus the right column header and the unit caption. If the value repeats within its own row, the cell is scored to level 2 only. Paragraph values: same sentence, no column level. Results are reported as counts per source kind, with cost per page. The vision parser is scored on all 90 cells, and its numbers are compared with the text layer's on the same pages to get a misread-digit rate.
+
+**Why:** fixed before any output so the rule cannot drift toward a favorite (as D14). A fixed line window fails both ways: zero lines rejects one-cell-per-line output a model can still read, and a wider one passes values shifted by one row. The candidates differ on only 3 image-only cells (ids 37, 38), so percentages would mislead.
+
+**Before running:** type the exact printed table title, label, header and unit into the gold file for each cell, from the PDF, never copied from parser output. Review by an Opus-max agent, 2026-10-16.
+
+**Amended 2026-10-16:** ids 35 and 38 take both values from charts, over the one-per-question cap. They stay, tagged, and are reported separately; chart cells are what the parser check needs. The gold `page` is the viewer's page counter (convention of 2026-10-06), checked against the PDF page index before the parser run. The vision parser is chosen by testing two candidates (one API vision model, one open OCR model) on the image-only pages.
+
+## D23 — Three training arms, as in arXiv 2609.17848 (2026-10-18)
+
+**Chose:** train three arms from the same base model, all with LoRA, on the same frozen harness and the same GPU-hour budget: (1) SFT only, (2) GRPO only, from the base model, (3) SFT then GRPO. Before any arm runs, write down on dev which arm is expected to win and by how much. Before the GRPO-only arm, check the base model's dev pass rate: if it solves almost nothing, GRPO has no signal, and the arm is reported as not runnable rather than dropped silently.
+
+**Why:** "SFT or RL for Tool-Calling Agents?" (arXiv 2609.17848; Qwen3 0.6B to 32B) found SFT with LoRA best in-distribution in 15 of 18 settings, GRPO ahead in 29 of 54 cross-dataset settings by under a point on average, and SFT then GRPO rarely the strongest. With only SFT and SFT then GRPO, a gain from RL cannot be told apart from more training, so the GRPO-only arm is what makes the "is RL worth it" result defensible. It costs about one extra RL run.
+
+## D24 — Research additions mapped to current practice (2026-10-18)
+
+**Chose:** from a review of current methods (Opus research agents, 2026-10-18), adopt seven items now and keep two conditional.
+
+- **Adopted:**
+  1. **Synthetic training questions:** a pool of practice questions generated from the filings, with gold answers computed by code, so training never needs hand-checked labels. They never touch dev or test (D2).
+  2. **Harness rung, frozen before SFT:** tune tools and prompts first, and tag each failure as process (wrong tool use, format, turn budget) or content (wrong reading or math), following arXiv 2610.11655. GPT-5.5 gets the same harness and the same turn budget. The harness is then frozen, and every training rung is measured on it.
+  3. **Pre-answer checks and a turn counter:** deterministic code checks the answer form (unit, page cited, value parses) before it is accepted, and the model sees how many turns are left.
+  4. **Thinking-budget sweep and pass^k:** both the small model and GPT-5.5 are scored at several thinking budgets, and reliability is reported as pass^k (right on all k tries), not only pass@1. (Amended by D38: GPT-5.5 is dropped from the sweep and from pass^k; it runs once, at medium reasoning.)
+  6. **LoRA by default** for SFT and RL (D23; arXiv 2609.17848 found LoRA ahead of full fine-tuning).
+  8. **RL recipe and guards:** start from the ScaleRL recipe (CISPO loss and its other settings), normalize each reward separately (GDPO, arXiv 2601.05242), add guards against citation and abstention hacks (TruthRL, arXiv 2509.25760), drop prompts whose rollouts all get the same reward, and check that trainer and inference engine agree on token probabilities.
+  9. **Quantization grid and real cost:** BF16, FP8 and AWQ 4-bit, each scored for accuracy, with cost computed at realistic GPU use rather than peak throughput (COST_MODEL).
+- **Conditional:**
+  5. **Continued pretraining** stays parked under D11's trigger. If run, it goes on the base model and the chat skills are merged back (chat vector).
+  7. **On-policy distillation** is a stretch rung, run only if a Qwen3-family teacher fits the budget.
+- **Skipped:** skill libraries, cross-task memory, context folding, automatic harness-evolution loops, automatic tool-doc rewriting, multi-trajectory verifiers, NVFP4 (needs Blackwell GPUs), EAGLE-3, a vLLM vs SGLang comparison, LLM judges, extra contamination work. (Amended by D40: a playbook loop is now allowed, only as paper 2's separate study; it never changes the frozen harness.)
+
+**Why:** each adopted item is either standard practice now or makes a reported number harder to attack (a fair baseline, reliability not luck, cost at real use). The skipped items add engineering without changing the claim, or need hardware or data the project does not have.
+
+## D25 — Ingestion: label pages, vision once on chart and image pages (2026-10-18)
+
+**Chose:** at ingestion, every page gets the text layer and a structure label (table, text, chart, image-only). Vision runs once, at ingestion, only on pages labeled chart or image-only, and its output is cached with the parse. Nothing runs vision at answer time. Fallback: if the parser check (D22) shows the text layer also misreads tables (cell level well below a vision parser's on the same pages), vision runs once on every page instead (about $3 for ~6K pages).
+
+**Not chosen:** vision on demand at retrieval (slower answers, cost repeats per question, for content that never changes); passing page images to a multimodal model inside the request (needs a vision model instead of Qwen3-4B, and GPT-5.5 reads images natively, so the comparison would measure vision, not training).
+
+**Why:** charts are 5 of the 90 gold cells, so vision on every page pays for layout the text layer mostly already has. Parsing once, offline, keeps answer latency and the cost claim clean, and every model reads the same parse (D20). The page labels are a new failure point: a chart page labeled as text silently loses its values, so the labeler is checked against the gold `kind` column.
+
+## D26 — Continued pretraining: run on public Phoenix filings, seen and unseen slices; supersedes D24.5 and D17's corpus rule (2026-10-27)
+
+**Chose:** continued pretraining is a measured rung again, not parked. Corpus: Phoenix's public Maya filings, including the ones the test questions are asked about, mixed with 20–30% general Hebrew text to limit forgetting. This is the company setting: a firm trains its model on its own published reports.
+- **What stays out:** the test questions and answers, and anything written from them. Training on the documents is allowed; training on the eval set is not (EVAL_PROTOCOL).
+- **Test slices:** the test set is reported in two slices. *Seen*: filings in the corpus. *Unseen*: filings not in the corpus (other issuers, or a Phoenix quarter published after the corpus is cut). The unseen slice is what shows the model still works on next quarter's report without retraining.
+- **Comparison:** same model, same harness, both with retrieval: +continued pretraining +RAG vs RAG alone. GPT-5.5 gets the same retrieval (D24.2).
+- **Disclosure:** the report states that the seen slice's documents were in pretraining.
+
+**Why:** the claim is that a small, cheap, offline model adapted to one company's documents matches GPT-5.5 on that company's questions, so training on those documents is the point, not a leak. Fine-tuning alone injects facts poorly; retrieval beats it on knowledge tasks ("Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs", arXiv 2312.05934), so the rung measures what pretraining adds on top of retrieval, not instead of it. Without the unseen slice, a reviewer can say the model memorized the reports.
+
+**Rejected:** keeping D11's trigger (skips a lifecycle stage the project exists to show); excluding test-period filings (removes the company setting); continued pretraining without retrieval as the main comparison (expected to lose to RAG, per arXiv 2312.05934).
+
+## D27 — SFT uses logit distillation from a same-tokenizer teacher (2026-10-27)
+
+**Chose:** the SFT rung (D17) trains on the teacher's top-k token probabilities, not only its final tokens. Loss = cross-entropy on the teacher's tokens + KL to the teacher's top-k distribution on the same correct trajectories.
+- **Teacher:** a large Qwen3-family open-weight model (Apache-2.0), which shares Qwen3-4B's tokenizer, so the probabilities line up token by token. Pick the size and verify the license in phase 5.
+- **Offline:** the teacher runs once; top-k (k ≈ 20–64) log-probabilities per token are stored with the trajectories and reused by every run.
+- **Ablation:** one extra SFT run with cross-entropy only on the same trajectories, so the report shows what the logits bought.
+- **Fork-entropy check (added 2026-11-14):** on both SFT checkpoints (logits vs cross-entropy only), measure entropy at forking tokens — the ~20% highest-entropy tokens where the reasoning can branch ("Beyond the 80/20 Rule: High-Entropy Minority Tokens Drive Effective RL for LLM Reasoning", arXiv 2506.01939) — on dev prompts, then track it over the first ~200 GRPO steps. Hypothesis: soft labels keep the alternatives alive at forks, so RL starts with more to explore and collapses later. Entropy is checked at forks only, not raised everywhere, since non-fork tokens (copying numbers) should stay confident. Caveat: top-k storage zeroes the tail beyond k, which caps the entropy the logits can keep.
+- **Qwen3.5:** if Qwen3.5-4B is the picked model (D14), the Qwen3 teacher no longer fits (248,320 vs 151,936 tokens). Default teacher: Qwen3.6-27B (Apache-2.0), whose `tokenizer.json` is byte-identical to Qwen3.5-4B's. Their chat templates differ, so the teacher scores trajectories rendered with the student's template. Added 2026-11-01.
+- **DictaLM:** if DictaLM is the picked model (D14), check its tokenizer against the teacher's in phase 5. If they differ, use Universal Logit Distillation ("Towards Cross-Tokenizer Distillation: the Universal Logit Distillation Loss", arXiv 2402.12030), reported as a weaker variant.
+
+**Why:** soft labels carry how confident the teacher is in each alternative, which gives more signal per example than a hard token. Same-tokenizer distillation is exact; cross-tokenizer methods such as ULD compare sorted distributions and lose which token is which.
+
+**Rejected:** cross-family teachers (DeepSeek, Kimi) via ULD as the default (weaker and riskier, for a teacher that is not clearly better at this task); storing full-vocabulary logits (~151K values per token, far too much storage). On-policy distillation stays the D24.7 stretch rung.
+
+## D28 — Publication target: an ACL/EMNLP 2027 workshop, plus arXiv (2026-10-28)
+
+**Chose:** Phase 9 writes a paper as well as the blog post. Target: a peer-reviewed workshop at ACL or EMNLP 2027 (finance NLP or Semitic-language NLP), with an arXiv preprint posted when it is submitted. Pick the workshop and check its deadline when the 2027 calls are out.
+- **Research question (working draft):** for a small open model on a low-resource language, which lifecycle stage (continued pretraining, distillation, RL, quantization) buys how much accuracy per dollar against a frontier API model?
+- **Release:** after the single final eval, the test questions, answers and filing IDs are released as a benchmark (filings are linked, never re-hosted, per DATA_CARD). Until then only the hash is public (EVAL_PROTOCOL).
+- **Employer:** get Phoenix's written OK before using its name as affiliation or naming its filings in the paper.
+
+**Why:** peer review is what gives a first-time author credibility; arXiv alone is unreviewed. A workshop fits applied, well-measured work without needing a new method, and the existing scope (ablation ladder, fair baseline, CIs, cost) already matches what reviewers check. A released Hebrew financial QA benchmark is a contribution of its own.
+
+**Rejected:** main conference (needs a novel finding the project is not designed around; can be revisited if a result surprises); arXiv only (no review signal).
+
+## D29 — Two publication targets, in sequence; results by ~10 Apr 2027; amends D28 and D10 (2026-11-01)
+
+**Chose:**
+1. **An ACL 2027 workshop first.** Suggested direct deadline 25 Apr 2027 (each workshop may differ), Kyoto, August. FinNLP if it runs there; pick once the accepted-workshop list is out.
+2. **EMNLP 2027 via ARR second, only if the first rejects.** ARR about late May 2027 (inferred from 2026), considered for main and Findings. FinNLP at EMNLP in about Aug 2027 (inferred, not announced) is the fallback.
+
+Final results are due ~10 Apr 2027, which leaves two weeks to finish the paper. This moves phase 8 ahead of D10's May date; the single final eval rule is unchanged.
+
+**Why:** ACL 2027's main deadline (ARR 4 Jan 2027) comes before any results, so a workshop is the only ACL route. ACL workshops notify about 22 May, so a rejection still leaves time for ARR. The same paper can't be under review at both, and an accepted archival workshop paper usually can't be resubmitted, so the order matters.
+
+**Rejected:** NeurIPS (ML-focused; a Hebrew benchmark fits the NLP community better); EACL, NAACL and COLING 2027 (ARR closed); FNP 2027 (15 Dec 2026, too early); COLM 2027 (about 31 Mar, unconfirmed and too early).
+
+**Amended 2026-11-16 (D40):** this sequence now applies to paper 1. Paper 2 goes to an ACL 2027 workshop, or to an EMNLP 2027 workshop if its arms aren't solid by the ~10 Apr freeze.
+
+## D30 — Second annotator on the test set (2026-11-01)
+
+**Chose:** before the freeze (D13), a second Hebrew reader with finance knowledge independently answers a sample of the test questions, at least 20%. Report their agreement with the gold answers in the paper, and credit them.
+
+**Why:** every gold answer is otherwise checked by one person, the author. A benchmark is only as credible as its labels, and reviewers look for agreement numbers.
+
+## D31 — Citation faithfulness: one test, no separate safety or interpretability track before the paper (2026-11-01)
+
+**Chose:**
+- **Before the paper, only if RL is on schedule:** edit the value in a cited cell and check whether the answer follows. Report the share of citations the answer actually depends on, per training rung, with CIs. Dev or newly written questions only, never the held-out set. It is the first thing cut if the schedule slips.
+- **After the paper:** interpretability on the same question: activation patching to locate where the cell's value enters the model, and a probe on whether the cited cell is in use. Parked until then. It needs every rung's checkpoint, which D18 already saves.
+
+**Why:** "the cited page contains the value" (D7) can pass when the model answered from memory and attached a plausible source. D26's seen and unseen slices make this measurable. "How Do LLMs Cite? A Mechanistic Interpretation of Attribution in Retrieval-Augmented Generation" (arXiv 2606.28358) covers only Llama-3.1-8B on factoid QA, so tables, Hebrew and RL looked open in our search. That search used abstracts and snippets; "Attributable Post-Rationalization in RAG Citations" (arXiv 2609.23053) must be read in full before committing. One experiment serves evals, safety and interpretability without threatening the deadline.
+
+**Rejected:** a separate safety track (emergent misalignment is crowded and a null on a 4B model would say little; sandbox escape and prompt injection add little here); attribution graphs and SAEs as a main result (no matching tools for fine-tuned weights).
+
+## D32 — TASE reply on the remaining downloads (2026-11-01)
+
+**Chose:** download the remaining 75 reports. TASE's data products manager replied by email on 2026-10-20 that a one-time download of those 75 needs no special conditions and has no limitations.
+
+**Open:** the email does not mention publishing or redistribution. Until that is confirmed, D28's release stays questions, answers and filing IDs with links, never filings or parses.
+
+## D33 — Research framing: citation faithfulness; replaces D28's research question, amends D31 (2026-11-03)
+
+**Chose:** SLiM becomes a study, not a product claim. The code, data and eval rules stay; the lifecycle stages become the variable the study changes.
+- **Research question:** do small tool-using agents actually read what they cite, and does training change that?
+- **H1 (main):** GRPO with a reward for the right answer and the right citation makes citations less faithful than SFT, even as accuracy rises.
+- **H2:** continued pretraining on the reports lowers faithfulness on seen reports only. Seen and unseen are compared within Phoenix (a Phoenix quarter published after the corpus is cut), so the gap can't be the company instead of memory.
+- **Tests:** change the value in the cited cell, and remove or move the source, then check whether the answer and the citation follow. Add a control that separates "the citation followed" from "the answer followed", as in arXiv 2609.23053. Dev or newly written questions only.
+- **Margins:** what counts as "less faithful" is set from a power calculation and written here before the test set is frozen.
+- **Priority:** the faithfulness test is now core, not the first thing cut (amends D31). When time runs short, protect it and cut stages that don't serve the question. Interpretability (probes, activation patching) stays after the paper (amended by D35: a scoped version is in the paper).
+- **Working title:** "Cited but Not Read: Citation Faithfulness of Small Tool-Using Agents on Hebrew Financial Filings." Shown on the SLiM page since 2026-11-03 (Liran's call: the page is his own, and the title already sits in this file); the system gets a neutral name for double-blind review.
+
+**Why:** "matches GPT-5.5 at lower cost" is a product claim that ages with API prices, and SFT vs RL is already published (arXiv 2609.17848). A finding about how training changes model behavior is what labs hire research engineers for, and it ties evals, safety and interpretability together. The closest paper, "Attributable Post-Rationalization in RAG Citations: A Controlled Reproduction and an RLVR Comparison" (arXiv 2609.23053), is English, single-turn, fixed-context, 7B, with no tables and no training of its own; it lists multi-turn agents, an SFT-only arm and an attribution reward for GRPO as future work (read 2026-11-03: about 59% verbatim, the rest from a summary). Agents are the fastest-rising topic on the Industry Compass, while RL and evaluation are falling, so the paper is framed as agents, with evals as the method.
+
+**Rejected:** a failure map of where small agents fail (safest, but reads as a benchmark paper); abstention on unanswerable questions (GRACE, arXiv 2601.04525, covers English retrieval QA); accuracy per dollar per stage (D28's draft, a product claim).
+
+**Amended 2026-11-16 (D40):** this is paper 1's question and working title. A second research question, whether a playbook GPT-5.5 writes can replace training, belongs to paper 2 and stays out of paper 1.
+
+## D34 — Names: SLiM stays the project, MAKOR names the benchmark (2026-11-03)
+
+**Chose:**
+- **Project and repo:** SLiM, unchanged. It is the portfolio name, not the paper's.
+- **Benchmark:** MAKOR (מקור, Hebrew for "source"): the test questions, answers, cited cells and the faithfulness tests, released after the final eval (D28).
+- **Released models:** `MAKOR-<size>-<stage>`, e.g. `MAKOR-4B-SFT`. Replaces the `SLiM-Fin-*` names in the README.
+- **Paper:** the working title in D33. Only MAKOR appears in the paper, so review stays double-blind.
+- **Metric:** "faithful-citation rate", a plain description, not a brand.
+
+**Why:** "SLiM" spells the author's name, so it breaks double-blind review, and it describes the old goal (a small model), not the finding. A benchmark name is what other papers type when they reuse the data. Collision check 2026-11-03: no Hebrew NLP resource named MAKOR found on the web or Hugging Face (only an unrelated "makora-ai" account); GitHub not checked.
+
+**Rejected:** ReCite (a pun on reciting from memory; not chosen); HeFinCite (bland); renaming the repo now (it would be renamed twice if the paper's name changed).
+
+## D35 — Interpretability in the paper: one probe and one patching test, two checkpoints; amends D31 and D33 (2026-11-03)
+
+**Chose:** look inside the model in the paper itself, scoped small.
+- **Checkpoints:** SFT and SFT-then-GRPO only, the pair H1 compares.
+- **Probe:** a small classifier on hidden states, per layer: does the model hold the cited cell's value when it answers?
+- **Activation patching:** run the same question on the original and the edited report, swap hidden states between the two runs, and find which layers carry the cell's value into the answer. Compare where and how strongly that happens in SFT vs GRPO.
+- **Data:** the same dev and new questions as the faithfulness tests, never the test set.
+- **Tool:** nnsight (works on any Hugging Face model); check its current docs before writing code.
+- **Time box:** two weeks, after phase 6 results (~20 Mar–3 Apr). If phase 6 finishes after ~25 Mar, this moves back to after the paper (D31). The behavioral tests (D33) stay core either way.
+  - Amended 2026-11-16 (D41): patching and steering are mandatory for paper 1 and no longer move after it.
+
+**Why:** the behavioral tests show *that* a citation is decorative; patching shows *where* the model stops using the cell, which turns H1 from an observation into a mechanism. This is the evidence interpretability teams look for, and "How Do LLMs Cite?" (arXiv 2606.28358) did it only on a base 8B model with factoid QA, not across training stages.
+
+**Rejected:** probes and patching at every stage (five checkpoints, ~5–6 weeks, too much for a workshop paper); keeping it parked (D31/D33; leaves the paper's main claim with only behavioral evidence).
+
+## D36 — A frozen faithfulness set for the final numbers; amends D33 (2026-11-03)
+
+**Chose:** the faithfulness tests edit the report, so they can't run on the frozen test set. The final faithful-citation rate comes from a separate **faithfulness set**: newly written questions on reports published after Aug 2026, written, checked and frozen with the test set (~15 Jan), used once in phase 8. During training, faithfulness is checked on dev questions only. Its size comes from the same power calculation (Q1).
+
+**Why:** phase 8 listed the faithful-citation rate among the test-set results, but editing test reports would leak them and break the "used once" rule. Reporting a final number from dev would be tuned-on data. A second sealed set fixes both.
+
+**Rejected:** editing the test set (leaks it); reporting dev numbers as final (tuned on them).
+
+## D37 — Steering added to the inside-the-model test, within D35's time box; amends D35 (2026-11-14)
+
+**Chose:** a third step after the probe and patching.
+- **Direction:** from the edit-the-cell dev runs already saved for the probe, label each answer faithful (it followed the edit) or not. Average each group's hidden states at the answer spot, per layer; the difference is the "read the report" direction. Mean difference, not the probe's weights. If GRPO gives too few faithful answers to average (fewer than ~30), take the faithful group from the SFT checkpoint on the same questions.
+- **Test:** add the direction, at several strengths, to the SFT-then-GRPO model at the layers patching points to, and rerun the edit-the-cell questions. Report faithful-citation rate and accuracy against strength, against a random direction of the same size as a control.
+- **Data:** dev and newly written questions only, never the test set. Build the direction on one half, score on the other.
+- **Time box:** inside D35's two weeks. It reuses the saved hidden states; the only new compute is reruns.
+- **Circuit tracing stays out** (checked 2026-11-14): ready-made transcoders exist only for stock Qwen3 0.6B–8B (per-layer, from the circuit-tracer project). Their fit on LoRA-tuned checkpoints and on Hebrew is untested, and none exist for DictaLM or Qwen3.5. Revisit after the paper if the chosen model is Qwen3.
+
+**Why:** patching shows where the cell's value is used; steering tests whether pushing the "read the report" direction back in restores faithfulness. That is causal evidence for H1 and a candidate fix, for days of work. Mean-difference directions steer more reliably than probe weights ("The Geometry of Truth", arXiv); the same recipe as Anthropic's persona vectors ("Persona Vectors", arXiv, 2025).
+
+**Rejected:** circuit tracing in the paper (above; also doesn't fit the time box); steering with the probe's weights; steering every checkpoint.
+
+## D38 — GPT-5.5 is a reference, not a competitor; amends D6, D12, D13 and D24.4 (2026-11-16)
+
+**Chose:** GPT-5.5 stays in the study as a reference point, not a rival to beat.
+- **Setup:** the same frozen harness, tools and context as every other model, medium reasoning, one sample per question, OpenAI Flex tier.
+- **Runs:** the 60-question dev slice (catches bad gold labels and measures real token counts), one logged prompt check on dev, the test set once, the faithfulness set once.
+- **Dropped for GPT-5.5:** the thinking-budget sweep, pass^k, the non-inferiority test, dev faithfulness runs, latency, and D12's full-filing row.
+- **Cost:** $/1K tasks becomes one table, priced at list from logged tokens (COST_MODEL).
+- **Prices** (checked 2026-11-16, OpenAI pricing page): `gpt-5.5-2026-04-23` $5 input / $0.50 cached input / $30 output per 1M tokens; Flex and Batch are half that.
+- **Estimate** (assumes ~8 turns, ~36K input tokens of which 80% cached, ~4K output per run): ~$0.17 per run at list, ~$0.09 on Flex. This plan is ~1,100 runs ≈ $90 on Flex (range $50–170). The previous plan was ~5,800 runs ≈ $500 on Flex / $1,000 at list, plus ~$200 for the full-filing row. Re-measure tokens on the slice before trusting the estimate.
+- **Caveat:** a frontier model may notice that an edited cell no longer adds up to its total and override the edit. Edits must keep totals consistent (OPEN_QUESTIONS Q4).
+
+**Why keep it:** the title says "small", so reviewers will ask whether big agents also cite without reading. No close paper tested a closed model: "Correctness is not Faithfulness in RAG Attributions" (arXiv 2412.18004, Wallat et al.) used Command-R+, "How Do LLMs Cite?" (arXiv) used Llama-3.1-8B, and "Attributable Post-Rationalization in RAG Citations" (arXiv) used a 7B model. MAKOR needs a ceiling. GPT-5.5's knowledge cutoff is 1 Dec 2025, so ignoring an edited current-period cell can't come from memory, which gives a clean contrast for H2. The faithfulness test is the project's contribution to the eval and benchmark research area.
+
+**Why demote:** D33 already dropped the cost claim. Treating GPT-5.5 as a full competitor (prompt tuning, sweeps, repeated samples) is what costs money, and none of it serves the research question.
+
+**Rejected:** the D27 open teacher as the only large reference (not frontier; still worth measuring on dev, to see what SFT can inherit); dropping GPT-5.5 (leaves "is it just small models?" open, and MAKOR without a ceiling).
+
+## D39 — Index each page with cheap labels and a context line (2026-11-16)
+
+**Chose:** every indexed page carries, beside its text:
+- **Cheap labels**, read from the manifest and the page itself at no model cost: company, report period, report type, page number, section heading, page kind (table / chart / text).
+- **A context line**: one or two sentences, written once at index time by a model that sees the page and its filing, saying what the page is (e.g. "Consolidated income statement, Q3 2025, Company X, NIS thousands"). It is indexed together with the page text, so the keyword search can match words the page itself never prints.
+
+**Why:** financial pages repeat the same row names across companies, periods and statements, so plain page text is ambiguous to a keyword search. Labels fix the cheap part; the context line fixes the rest. This is "contextual retrieval" (Anthropic, Sep 2024), the standard upgrade over plain chunks.
+- The index is built once and shared, so GPT-5.5 and every small model search the same index (D38 same-harness rule).
+- Hit rate on the dev set (Q10) is measured with and without the context line, so its gain is shown, not assumed.
+
+**Rejected:** hypothetical questions per page (needs an embedding model and a model pass that writes questions; could mask whether the agent reads the page it cites).
+
+## D40 — Publication plan: two papers, no third; playbook-vs-training study added; amends D24, D29 and D33 (2026-11-16)
+
+**Chose:** SLiM runs every planned measurement and publishes them as two papers, each with one claim. The claims are fixed now, before any results.
+- **Paper 1 (ACL 2027 workshop, ~25 Apr, plus a long arXiv version):** RL with a citation reward makes citations less faithful than SFT, even as accuracy rises. Patching and steering are the evidence. H2 stays inside this paper, because it is the same question on the same test, and splitting it off would be salami slicing.
+- **Paper 2, working title "Written, Not Trained: Can a Frontier-Written Playbook Replace Training for Small Tool-Using Agents?" (an ACL 2027 workshop, Liran's call 2026-11-16):** paper 1 goes on arXiv first, a few days before paper 2 is submitted. Paper 2 then cites it like any published work and claims only the playbook result. Check both workshops' calls allow arXiv preprints. If paper 2's arms aren't solid by the ~10 Apr freeze, it moves to an EMNLP 2027 workshop. It asks: does a playbook that GPT-5.5 writes from the small agent's failures give training's accuracy without its cost to faithfulness? It cites paper 1 for MAKOR and for the SFT and GRPO rows, and claims neither. Design: arms A0–A3. The playbook evolves on the D24.1 pool and is gated on a held-out slice of it, with dev used for development.
+- **Long arXiv version of paper 1 only:**
+  - in the body: H2 in full, the probe, how MAKOR was built, and one per-stage table with quantization and cost;
+  - in its appendix or the blog: the scaling curves, the thinking sweep and the distillation ablation.
+
+  A third paper on the same runs would be a salami slice.
+- **Overlap rule:** the ARR call (read 2026-11-16; the workshop's own call still needs checking) bars a paper being under review in two places and any overlap in the contributions papers claim. So the playbook result appears only in paper 2.
+- **Freeze:** paper 2's arms are frozen before the ~10 Apr final eval, because the test and faithfulness sets are opened only once (D36).
+- **D29 amendment:** D29's sequence (an ACL workshop first, EMNLP via ARR only if it is rejected) now applies to paper 1. Paper 2 follows the venue above.
+- **D24 amendment:** D24 skipped automatic harness-evolution loops. The playbook loop is now allowed, but only as paper 2's separate study. It never changes the frozen harness that the training rungs and GPT-5.5 are measured on (D24.2, D38).
+- **D33 amendment:** the playbook question is a second research question, kept out of paper 1.
+
+**Why:** a workshop paper must tell one story. Two separate claims let the breadth be published without diluting H1. Fixing the claims before the data keeps the results honest (no HARKing).
+
+**Rejected:**
+- one large paper with everything (unfocused for reviewers);
+- a third paper or tech report on the same runs (salami slicing; the long arXiv version carries it instead);
+- choosing the story after the data is in;
+- dropping the playbook study (it answers the cost question without any training).
+
+## D41 — Patching and steering are mandatory for paper 1; amends D35 and D37 (2026-11-16)
+
+**Chose:** activation patching and steering are paper 1's main evidence (D40), so they can no longer move to after the paper. If phase 6 runs late, the cuts come elsewhere, in this order:
+1. The probe moves to the long arXiv version only.
+2. Steering runs at fewer strengths.
+3. Patching covers fewer layers, chosen from the probe or from a coarse first sweep.
+
+The two-week time box stays as the plan, not as a reason to drop them.
+
+**Why:** without patching and steering, H1 rests on behavior alone, and the paper's "measured, located, repaired" story falls apart. D35's fallback was written before D40 made them the core evidence.
+
+**Rejected:** keeping D35's fallback (paper 1 could ship without its main evidence).

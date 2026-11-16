@@ -1,16 +1,16 @@
 # SLiM — project instructions
 
-Hebrew-first financial-report QA agent. A small model (Qwen3-4B vs DictaLM-3.0-1.7B) reads TASE filings, calls a sandboxed Python tool for math, and answers in Hebrew with a page/row citation. The claim to prove is near-GPT-5.5 accuracy at a fraction of the $/1K tasks. Roadmap: `README.md`.
+Hebrew-first financial-report QA agent. A small model (Qwen3-4B vs DictaLM-3.0-1.7B) reads TASE filings, calls a sandboxed Python tool for math, and answers in Hebrew with a page/row citation. Two papers, one claim each (D40). Paper 1's research question (D33): do small tool-using agents actually read what they cite, and does training change that? A probe and activation patching on the SFT and GRPO checkpoints test it inside the model (D35), and steering tests whether faithfulness can be pushed back in (D37). Paper 2 asks whether a playbook that GPT-5.5 writes from the small model's failures gives training's accuracy without its cost to faithfulness; it never changes the frozen harness. Accuracy and faithfulness are reported for every stage, with GPT-5.5 as a reference point (D38). Roadmap: `README.md`; open questions: `docs/OPEN_QUESTIONS.md`.
 
 This is a public portfolio repo. Every result must survive a skeptical senior reviewer.
 
 ## Hard rules
 
-- **Public data only** (MAGNA / Maya). No employer data, ever — not in code, prompts, tests, or examples.
+- **Public data only** (MAGNA / Maya). Nothing non-public, ever — not in code, prompts, tests, or examples.
 - **Never commit** raw filings, processed data, checkpoints, weights, or `.env`. See `.gitignore`.
 - **The held-out eval set is frozen.** Never train on it, tune prompts against it, or peek at failures to fix them. Use the dev split for that. Protocol: `docs/EVAL_PROTOCOL.md`.
 - **No number without an error bar and a run ID.** Every reported metric carries a CI (paired bootstrap vs baseline) and a W&B run link.
-- **The baseline must be fair.** GPT-5.5 gets the same tool, the same context, and a tuned prompt. A weak baseline invalidates the whole project.
+- **GPT-5.5 is a reference, not a competitor (D38).** It runs through the same frozen harness, tool and context as every model, with one logged prompt check on dev and no tuning race.
 - **The sandbox is a security boundary.** Model-generated code never runs outside it. Add a test for every new escape path.
 
 ## Layout
@@ -25,7 +25,7 @@ src/slim/
 configs/      # one YAML per run: <model>/{sft,grpo}.yaml
 runs/         # shell entrypoints: sft.sh, grpo.sh, eval.sh, bench.sh
 tests/        # CPU-only; rewards, sandbox, parsers
-docs/         # DECISIONS, EVAL_PROTOCOL, COST_MODEL, REWARD_HACKS, DATA_CARD
+docs/         # DECISIONS, OPEN_QUESTIONS, RELATED_WORK, EVAL_PROTOCOL, COST_MODEL, REWARD_HACKS, DATA_CARD
 results/      # final tables + W&B links (small, committed)
 data/         # local artifacts only (gitignored raw/processed)
 ```
@@ -49,3 +49,4 @@ Importable code goes in `src/slim/`. Config and entrypoints stay outside it. A r
 - Log every reward hack found in `docs/REWARD_HACKS.md` as it happens (symptom, example rollout, fix).
 - Cost claims follow `docs/COST_MODEL.md`: include GPU $/hr, throughput, and API pricing with the date checked.
 - Keep changes surgical. Don't add abstractions until there's a second user.
+- **Keep the docs in sync as the session goes, without being asked.** When a decision, scope, date, name or open question changes, update `DECISIONS.md`, `OPEN_QUESTIONS.md`, `README.md`, `EVAL_PROTOCOL.md`, `RELATED_WORK.md`, `DATA_CARD.md` and the timeline page in the same turn. Say in one line which files changed.

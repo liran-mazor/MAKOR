@@ -1,0 +1,35 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "scroll-sketch",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--no-project",
+        "python",
+        "-m",
+        "http.server",
+        "8765",
+        "--directory",
+        "C:/Users/PC/AppData/Local/Temp/claude/d8b798ccdc8a3add/9078dac3-f8c7-4105-bf06-b3e7f6ee7987/scratchpad/sketch"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "timeline-docs",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--no-project",
+        "python",
+        "-m",
+        "http.server",
+        "8766",
+        "--directory",
+        "C:/Users/PC/liran/slim/docs"
+      ],
+      "port": 8766
+    }
+  ]
+}
