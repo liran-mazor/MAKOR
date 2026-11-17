@@ -470,3 +470,32 @@ The two-week time box stays as the plan, not as a reason to drop them.
 **Why:** without patching and steering, H1 rests on behavior alone, and the paper's "measured, located, repaired" story falls apart. D35's fallback was written before D40 made them the core evidence.
 
 **Rejected:** keeping D35's fallback (paper 1 could ship without its main evidence).
+
+## D42 — Table parser check on unseen pages, rules fixed before any page is picked (2026-11-17)
+
+**Chose:** Docling + word-order fix scored 38/90 full cells (D20), but the fix was written while looking at those same gold pages, so 38 is optimistic. It is re-checked on pages nobody has looked at, under rules fixed now:
+- **Frozen code:** the fix is `src/slim/data/wordfix.py` (sha256 `21574b86…4037`, reproduces the earlier output byte for byte); the grader is `src/slim/data/cellcheck.py` (sha256 `49da1dd6…43f3`). Neither changes until the check is scored.
+- **Pages:** 2 per filing, 30 in all, drawn at random (seed 42) from pages that are not gold pages and carry at least 30 numbers in the text layer. Pages are drawn in a fixed order; a drawn page with no real table is skipped for the next one in that order, and the skip is logged.
+- **Cell:** one per page, at a position drawn at random with the page (row and column as fractions of the table), so nobody picks easy cells.
+- **Gold:** drafted from page images only (never the text layer or any parser output), then checked by Liran on each page image, as before. Written to `data/gold_cells_unseen.csv`, apart from the 115.
+- **Parsers:** text, text_md, Docling, Docling + fix, Unstructured hi_res; same settings as the first run.
+- **Pass rule:** Docling + fix becomes the table parser if it gets at least 12/30 full cells (40%) and more than text_md on the same 30. Otherwise the vision comparison on the rented GPU (D25) picks the table parser too. Both counts are reported with a 95% Wilson interval.
+
+**Why:** the only fair test of a fix is data it was not built on. Random pages and random cells stop page and cell choice from favouring any parser. The bar sits below 38/90 (42%) because 30 cells is a small sample; beating text_md on the same cells guards against an easy draw. 30 cells give a wide interval (about ±17 points), so this check can reject the fix, not prove it is the best parser.
+
+**Rule gaps met while drafting (2026-11-17, before any parser was run on these pages):** a drawn column that holds only dashes counts as "no usable cell" and the page is skipped for the next in order (poalim p266); when a page has two tables of equal size, the top one is used (6 pages). 9 skips in all, logged in `data/unseen_skips.csv`.
+
+**Gold check (2026-11-17):** Liran chose a model check over checking all 30 by eye. A second model (Sonnet) read every cell from the page image with the drafted value hidden and agreed on 30/30; its calls show it never opened the drafts or any parser output. A third read checked 5 random agreed cells (U2, U5, U11, U13, U21) on the image: 5/5 correct. The report says these 30 are model-verified, not human-verified.
+
+**Result (2026-11-17), full cells out of 30 unseen table cells, 95% Wilson interval:** text 0 (0–11%); text_md 5 (7–34%); Docling 2 (2–21%); Docling + fix 8 (14–44%). Found / label: text 26/21, text_md 30/28, Docling 29/5, Docling + fix 29/16. **Docling + fix fails the pass rule** (8 < 12), though it still beats text_md on these cells. Per the rule, the vision comparison on the rented GPU (D25) now picks the table parser too. Unstructured hi_res was not rerun: its Tesseract install was lost to temp cleanup, and the pass rule does not depend on it. The fix's 38/90 on the gold pages (42%) fell to 27% on unseen pages, so most of that score came from the pages it was built on.
+
+## D43 — Reading check: does the table parser change a small model's answers? Rules fixed before any run (2026-11-17)
+
+**Chose:** D42 scores parsers on layout ("full cell"), which is stricter than a model may need. This check asks the question that matters: with the right page in hand, does a small model answer correctly more often on one parse than another?
+- **Questions:** one lookup per table gold cell: "In table T, row R, column C, what value is printed?" From the 30 unseen cells (D42) and the 80 table cells of the 115. The 80 are reported apart, because the word-order fix was written on those pages.
+- **Arms:** the same page given as text_md, and as Docling + fix (frozen, D42). Nothing else changes between arms.
+- **Models:** Qwen3-1.7B (thinking off) and DictaLM-3.0-1.7B-Thinking (its only official GGUF; at most 1,024 new tokens), both Q8_0 GGUF from the official repos, llama.cpp b12477 on CPU, temperature 0, one sample. Small models on purpose: they lean on layout most.
+- **Scoring:** the answer's number matches the printed value (the grader's own number rule: digits, sign, parentheses as minus). No answer or wrong number = wrong. Paired comparison per model, 95% paired bootstrap interval on the difference.
+- **Decision rule:** if Docling + fix beats text_md by 10 points or more on all 110 with an interval that excludes 0, for either model, layout matters and the vision comparison (D42) stays on the path for tables. Otherwise text_md is the table parser for now, and vision is used only on chart pages (D25).
+
+**Why:** a parser that scores worse on layout may still be good enough for reading. A free, local run answers that before any money goes to vision. The bias of the 80 gold pages favours Docling + fix, so a tie despite it is a strong result for text_md.

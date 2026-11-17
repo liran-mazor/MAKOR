@@ -1,0 +1,10 @@
+﻿file,order,page,reason
+altshuler_2026_Q2.pdf,1,18,"prose with numbers (macro review), no table"
+harelinvest_2025_FY.pdf,1,332,"prose with numbers (bond issuance note), no table"
+harelinvest_2025_FY.pdf,2,182,"text-only bond-terms table and a ratings table, no numeric data table"
+ibi_2026_Q2.pdf,2,4,"prose with numbers (business environment), no table"
+migdal_2025_FY.pdf,1,463,"prose with numbers (officer compensation notes), no table"
+migdal_2025_FY.pdf,2,81,"prose with numbers (compensation policy), no table"
+mizrahi_2025_FY.pdf,1,177,"prose with numbers (employee rights note), no table"
+phoenix_2026_Q2.pdf,2,75,"prose with numbers (material events note), no table"
+poalim_2025_FY.pdf,2,266,"RULE GAP, not a no-table skip: largest table (3 rows x 10 cols), drawn cell row 2/3, col 7/10 (2024 סיכון אשראי חוץ-מאזני שנמכר השנה); that whole column is dashes so move-down never reaches a number; took the next order"

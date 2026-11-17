@@ -3,6 +3,7 @@
     uv run python -m slim.data.parse_check text      # PDF text layer, plain lines
     uv run python -m slim.data.parse_check text_md   # PDF text layer as markdown tables
     uv run python -m slim.data.parse_check <name>    # any parser whose outputs are already cached
+    uv run python -m slim.data.parse_check <name> unseen  # score on gold_cells_unseen.csv (D42)
 
 Outputs go to data/processed/parse_check/<parser>/<file>_p<page>.md (one per page) and
 data/processed/parse_check/<parser>_scores.csv (one row per gold cell).
@@ -43,8 +44,9 @@ def page_path(parser: str, file: str, page: int) -> Path:
     return OUT / parser / f"{Path(file).stem}_p{page}.md"
 
 
-def main(parser: str) -> None:
-    gold = list(csv.DictReader(GOLD.open(encoding="utf-8-sig")))
+def main(parser: str, split: str = "") -> None:
+    gold_path = GOLD.with_name(f"gold_cells_{split}.csv") if split else GOLD
+    gold = list(csv.DictReader(gold_path.open(encoding="utf-8-sig")))
     (OUT / parser).mkdir(parents=True, exist_ok=True)
     rows = []
     for g in gold:
@@ -64,7 +66,7 @@ def main(parser: str) -> None:
                 "cell": int(s.cell),
             }
         )
-    out = OUT / f"{parser}_scores.csv"
+    out = OUT / f"{parser}_scores{'_' + split if split else ''}.csv"
     with out.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -86,4 +88,4 @@ def summary(rows: list[dict]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])
