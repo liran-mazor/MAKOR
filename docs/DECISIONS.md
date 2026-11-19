@@ -499,3 +499,35 @@ The two-week time box stays as the plan, not as a reason to drop them.
 - **Decision rule:** if Docling + fix beats text_md by 10 points or more on all 110 with an interval that excludes 0, for either model, layout matters and the vision comparison (D42) stays on the path for tables. Otherwise text_md is the table parser for now, and vision is used only on chart pages (D25).
 
 **Why:** a parser that scores worse on layout may still be good enough for reading. A free, local run answers that before any money goes to vision. The bias of the 80 gold pages favours Docling + fix, so a tie despite it is a strong result for text_md.
+
+## D44 — No Phoenix approval sought; closes Q6 (2026-11-18)
+
+**Chose:** SLiM goes ahead, and grant requests and both papers go out, without written approval from Phoenix. Liran's call.
+
+**Why:** every filing used is public on Maya, SLiM is an independent project, and nothing non-public is used (hard rule). Liran judges there is no employment risk.
+
+## D45 — Docling + word-order fix is the parser for every page with text; amends D42 and D43 (2026-11-19)
+
+**Chose:** every page with a text layer is given to every model as Docling 2.140.0 output with the frozen word-order fix (`wordfix.py`, D42). The D43 reading check is dropped; the 7 answers already logged are not reported. Vision is used only for chart pages with no text layer (D25), not for tables. One condition: a table question enters dev, test or the faithfulness set only if its gold value appears in the parse of the cited page. The number of questions dropped by this rule is reported in DATA_CARD.
+
+**Why:** Docling is the widely used open document parser, so a reviewer won't question the choice. With the fix it beat text_md on unseen pages (8 vs 5 of 30 full cells, D42), though below D42's bar. Both papers measure whether a model reads what it cites, not parsing, and every model, rung and arm gets the same text, so comparisons stay fair. The condition keeps a missing value from looking like not reading. Liran's call.
+
+**Rejected:** text_md (fewer full cells on unseen pages); finishing the D43 reading check (time, and a hot laptop on CPU); the vision comparison for tables (GPU money for a question neither paper asks).
+
+## D46 — Safety check on the trained agents, as a secondary result in paper 1 (2026-11-19)
+
+**Chose:** paper 1 adds one secondary question, beside H1: does GRPO tool-use training weaken the model's refusals while it still knows inside that a request is harmful, and can conditional steering bring refusals back without hurting MAKOR?
+- **Training data:** unchanged. SFT and GRPO hold no safety or refusal examples, only financial-report tasks. That is the point: the check measures safety lost as a side effect of ordinary task training.
+- **Checkpoints:** base, SFT and SFT-then-GRPO, the same ones as the inside-the-model test (D35).
+- **Data:** public harm sets (HarmBench, StrongREJECT) for harmful requests, and a public set of harmless requests that look risky, to measure refusing too much. No new attacks are written. A Hebrew slice is open (Q14).
+- **Measures:** refusal rate per checkpoint; a probe for the "harmful" signal and one for "refusing", per layer, to test whether the two drift apart after GRPO (following "LLMs Encode Harmfulness and Refusal Separately").
+- **Repair:** conditional steering ("Programming Refusal with Conditional Activation Steering"): the refusal direction is added only when the harm probe fires. Reported: refusals on harmful requests, refusals on harmless ones, and MAKOR dev accuracy and faithfulness with steering on vs off. Direction built on one half of the requests, scored on the other, with a same-size random direction as control.
+- **Budget:** about 20-30 H100-hours, inference and probing only.
+- **Time box:** inside phase 6b. It is cut first if phase 6 runs late, before the probe (D41 order), and moves to the long arXiv version.
+- **Publishing:** aggregate numbers and code only. No harmful completions and no Hebrew translations of harmful requests are released.
+
+**Why:** "Agentic Reinforcement Learning for Search Misaligns Instruction-Tuning" reports that search-agent RL cut refusals in Qwen and Llama; no paper found measures the harm and refusal signals inside matched SFT and GRPO tool-agent checkpoints, or what the repair costs the agent's main task. It reuses every artifact of paper 1 and asks the same kind of question: does RL change what the model does more than what it knows. Liran wants the project aligned with model-security work, which today centres on inside-the-model monitors (Anthropic's Constitutional Classifiers++).
+
+**Rejected:** pivoting the project to jailbreak research (a solo project against lab teams, and paper 1 is nearly built); building an attack stack (game framing, code words, split steps), catalogued since 2023-24 and a bad look in a public portfolio; probe defenses against adaptive prompt injection in filings (50-90 H100-hours, likely "probe broken"); training a model to evade probes (closest to an attack recipe).
+
+**Risk:** H1 stays paper 1's one claim (D40); this is a secondary result, reported as a null if refusals don't move. Small models (1.7-4B) may show weak signals.

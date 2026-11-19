@@ -13,7 +13,7 @@ Two papers, each with one claim, both fixed before any results (D40).
 - **H1:** GRPO with a reward for the right answer and the right citation makes citations less faithful than SFT, even as accuracy rises.
 - **H2:** continued pretraining on the reports lowers faithfulness on reports the model has seen, not on unseen ones from the same company.
 
-Faithfulness is tested by changing the value in the cited cell, or removing the source, and checking whether the answer follows. For H1, a probe and activation patching on the SFT and GRPO checkpoints show where inside the model the cited value stops being used (D35), and steering tests whether pushing a "read the report" direction back in restores it (D37). Each lifecycle stage (base → continued pretraining → SFT → GRPO → quantized) is a condition of the study, measured on accuracy, faithfulness and cost, with GPT-5.5 as a reference point, not a competitor (D38). Margins and the test set are fixed in [`docs/EVAL_PROTOCOL.md`](docs/EVAL_PROTOCOL.md) before training.
+Faithfulness is tested by changing the value in the cited cell, or removing the source, and checking whether the answer follows. For H1, a probe and activation patching on the SFT and GRPO checkpoints show where inside the model the cited value stops being used (D35), and steering tests whether pushing a "read the report" direction back in restores it (D37). A secondary result checks safety: does GRPO weaken the model's refusals while it still knows inside that a request is harmful, and can steering that switches on only for harmful requests restore them without hurting MAKOR (D46)? Each lifecycle stage (base → continued pretraining → SFT → GRPO → quantized) is a condition of the study, measured on accuracy, faithfulness and cost, with GPT-5.5 as a reference point, not a competitor (D38). Margins and the test set are fixed in [`docs/EVAL_PROTOCOL.md`](docs/EVAL_PROTOCOL.md) before training.
 
 **Paper 2, "Written, Not Trained": can a playbook that GPT-5.5 writes from the small agent's failures give training's accuracy without its cost to faithfulness?** (D40)
 
@@ -34,6 +34,7 @@ Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via A
 | Activation patching | where in the model reading breaks | evidence | | |
 | Steering | pushing faithful reading back in | evidence | | |
 | Probe | does the model hold the value inside? | | | yes |
+| Safety check (D46) | does RL weaken refusals; can steering restore them? | secondary result | | in full if cut |
 | Continued pretraining (H2) | training on the reports themselves | one figure | | in full |
 | GPT-5.5 | frontier reference | one row | writes the playbook | |
 | Playbook loop | big model writes rules for the small one | | main claim | |
@@ -63,7 +64,7 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 | 4 | **Continued pretraining:** Phoenix's public reports plus general Hebrew; faithfulness compared on seen vs unseen Phoenix reports (D26, D33) | Jan 2027 |
 | 5 | **SFT (LoRA):** distillation from correct teacher trajectories plus code-checked synthetic questions; on-policy distillation as a stretch (D24) | Feb 2027 |
 | 6 | **RL (GRPO):** three arms, SFT only / GRPO only / SFT then GRPO (D23); ScaleRL recipe, per-reward normalization, citation and abstention guards | Mar 2027 |
-| 6b | **Inside the model:** probe + activation patching on the SFT and GRPO checkpoints, then steering the GRPO model; time-boxed to two weeks; patching and steering are mandatory for paper 1, the probe is cut first if late (D35, D37, D41) | ~20 Mar–3 Apr 2027 |
+| 6b | **Inside the model:** probe + activation patching on the SFT and GRPO checkpoints, then steering the GRPO model; time-boxed to two weeks; patching and steering are mandatory for paper 1, the probe is cut first if late (D35, D37, D41); the safety check runs on the same checkpoints and is cut first (D46) | ~20 Mar–3 Apr 2027 |
 | 7 | **Serving:** BF16 / FP8 / AWQ grid with vLLM; accuracy and faithfulness lost, latency, throughput, cost at realistic GPU use (D24) | Apr 2027 |
 | 8 | **Final eval + cost:** test set once, every lifecycle rung and paper 2's frozen arms: accuracy, paired CIs, $/1K tasks; faithful-citation rate from the separate frozen faithfulness set (D36, D40) | by ~10 Apr 2027 |
 | 9 | **Papers + report:** paper 1 to its workshop and its long version to arXiv, then paper 2 a few days later (D29, D33, D40); then a public post summarizing them; MAKOR released after the final eval | Apr–May 2027 |

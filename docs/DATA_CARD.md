@@ -43,4 +43,5 @@ None expected: these are corporate filings. Named executives appear in the filin
 
 - Hebrew RTL table order, parenthesized negatives, units stated in headers (thousands vs millions vs agorot): several dev questions mix units on purpose.
 - Some chart values exist only as images, so a text-only parser cannot see them (dev ids 37, 38).
+- Every page with text is parsed with Docling plus the word-order fix (D45). A table question is kept only if its gold value appears in that parse of the cited page; the count dropped by this rule is reported here once the sets are built.
 - Unanswerable questions are checked by search and page reading, not by reading every page; for 600–780-page annual reports, absence is strong evidence, not proof.

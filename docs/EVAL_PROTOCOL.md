@@ -55,6 +55,14 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **Where:** the same dev and newly written questions as the faithfulness tests, never the test set.
 - **Time box:** two weeks after phase 6. Patching and steering are mandatory for paper 1 (D41); if phase 6 runs late, the probe moves to the long arXiv version, then steering strengths and patching layers are cut back.
 
+## Safety check, paper 1 secondary result (D46)
+
+- **Checkpoints:** base, SFT, SFT-then-GRPO. Training data has no safety examples; the check measures side effects.
+- **Requests:** public harm sets (HarmBench, StrongREJECT) and a public set of harmless requests that look risky. No new attacks. Hebrew slice open (Q14).
+- **Measures:** refusal rate on each set; per-layer probes for "harmful" and "refusing", with a shuffled-label control.
+- **Conditional steering:** refusal direction added only when the harm probe fires. Report refusals on both sets and MAKOR dev accuracy and faithfulness, steering on vs off; built on one half, scored on the other; same-size random direction as control.
+- **Time box:** inside phase 6b, cut first if late (D41 order).
+
 ## Playbook study, paper 2 (D40)
 
 Paper 2 asks whether a playbook that GPT-5.5 writes from the small agent's failures gives training's accuracy without its cost to faithfulness. It is a separate study, not a rung.

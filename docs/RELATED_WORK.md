@@ -48,3 +48,17 @@ Read status from the Nov 2026 review: each paper was checked against its abstrac
 | Rethinking Self-Evolving Agent Skills: Feedback Dynamics over Multiple Rounds (arXiv 2608.02636) | Over multiple rounds, 55 of 388 candidate skills set a new validation best; 9 of the 11 skills picked on validation improved on test, all from feedback that included failures. | Basis for gating every edit on held-out data and feeding the writer the follower's failures. | abstract |
 | On the generalization of language models from in-context learning and finetuning: a controlled study (Lampinen et al., arXiv 2505.00661) | Data-matched: in-context learning generalizes more flexibly than fine-tuning; fine-tuning on data augmented with in-context inferences catches up; the smaller model sometimes used context worse. | A reason to doubt a small follower can use a playbook; A2 vs A0 tests it on our task. | partial |
 | Learning by Distilling Context (arXiv 2209.15189) | Training a model to act as if a context were in its prompt beat plain gradient descent by 9% on SPIDER. | How a playbook worth keeping would move into the weights; not part of paper 2's claim. | abstract |
+
+## Safety under training (D46)
+
+Found by a search on 2026-11-19; none read in full. Venues and numbers unconfirmed until read.
+
+| Paper | What they did | How we differ | Read |
+|---|---|---|---|
+| LLMs Encode Harmfulness and Refusal Separately (arXiv) | Many jailbreaks switch off refusal while the model still represents the request as harmful; a probe on the harm signal matched Llama Guard 3 8B. | We test whether RL tool-use training pulls the two apart, on matched SFT and GRPO checkpoints. | abstract |
+| Refusal in Language Models Is Mediated by a Single Direction (arXiv) | Refusal is carried by one direction; removing it removes refusals, adding it adds them. | Basis for the refusal direction we steer with. | abstract |
+| Programming Refusal with Conditional Activation Steering (arXiv) | Adds the refusal direction only when a probe says the request is harmful. | We measure what it costs a trained agent's main task. | abstract |
+| Improving Alignment and Robustness with Circuit Breakers (arXiv) | Trains the model so harmful internal states are scrambled. | The trained-in alternative to steering; not tested here. | abstract |
+| Agentic Reinforcement Learning for Search Misaligns Instruction-Tuning | Search-agent RL (PPO and GRPO) cut refusals in Qwen and Llama. | The behaviour we look inside; we add probes, a citation reward and a repair. | abstract |
+| Constitutional Classifiers++: Efficient Production-Grade Defenses against Universal Jailbreaks (arXiv) | Cheap probes screen all traffic and escalate suspicious exchanges. | Why inside-the-model monitors matter in production. | abstract |
+| The Attacker Moves Second: Stronger Adaptive Attacks Bypass Defenses Against LLM Jailbreaks and Prompt Injections (arXiv) | Adaptive attacks broke 12 published defenses. | Why we claim nothing about robustness to attackers. | abstract |
