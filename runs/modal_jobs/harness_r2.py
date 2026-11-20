@@ -73,11 +73,15 @@ def run(adapter: str, variants: list[str], tag: str, smoke: int = 0) -> list[dic
                 raise RuntimeError("vLLM exited") from None
             time.sleep(10)
     search = Search(RERANK_4B, adapter=f"/runs/{adapter}/adapter")
-    lock = threading.Lock()
+    lock, cache, spent = threading.Lock(), {}, []
 
     def safe_search(f, q, k):
-        with lock:  # one GPU reranker; serialize calls
-            return search(f, q, k)
+        with lock:  # one GPU reranker; serialize calls; same query twice -> cached result
+            if (f, q, k) not in cache:
+                t = time.time()
+                cache[f, q, k] = search(f, q, k)
+                spent.append(time.time() - t)
+            return cache[f, q, k]
 
     text = {pid: t for v in load_pages(False).values() for pid, t in v}
     snip = {pid: t[: h.SNIPPET].replace("\n", " ") for pid, t in search.text.items()}
@@ -87,11 +91,11 @@ def run(adapter: str, variants: list[str], tag: str, smoke: int = 0) -> list[dic
     out_dir.mkdir(parents=True, exist_ok=True)
     base_system, recs = h.SYSTEM, []
     anchor = "answer not_in_report=true."
-    for var in variants:
-        h.SYSTEM = (
-            base_system.replace(anchor, anchor + RULE, 1) if var == "abstain" else base_system
-        )
-        for s in range(c["k"]):
+    for s in range(c["k"]):  # sample-major: a stopped run still has paired variants
+        for var in variants:
+            h.SYSTEM = (
+                base_system.replace(anchor, anchor + RULE, 1) if var == "abstain" else base_system
+            )
             path, wl = out_dir / f"{var}-s{s}.jsonl", threading.Lock()
             f = path.open("w", encoding="utf-8")
 

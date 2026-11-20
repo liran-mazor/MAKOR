@@ -100,10 +100,10 @@ class Search:
         if self.adapter:
             from peft import PeftModel
 
-            m = PeftModel.from_pretrained(m, self.adapter)
+            m = PeftModel.from_pretrained(m, self.adapter).merge_and_unload()  # no LoRA overhead
         self._rr = (tok, m.to(dev).eval(), dev)
 
-    def rerank(self, query: str, pids: list[str], bs: int = 8) -> list[tuple[str, float]]:
+    def rerank(self, query: str, pids: list[str], bs: int = 16) -> list[tuple[str, float]]:
         import torch
 
         if self._rr is None:
@@ -118,6 +118,8 @@ class Search:
             f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {cut(self.text[p])}{SUF}"
             for p in pids
         ]
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # less padding per batch
+        texts, pids = [texts[i] for i in order], [pids[i] for i in order]
         scores: list[float] = []
         with torch.no_grad():
             for i in range(0, len(texts), bs):
