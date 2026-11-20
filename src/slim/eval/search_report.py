@@ -103,7 +103,7 @@ class Search:
             m = PeftModel.from_pretrained(m, self.adapter).merge_and_unload()  # no LoRA overhead
         self._rr = (tok, m.to(dev).eval(), dev)
 
-    def rerank(self, query: str, pids: list[str], bs: int = 16) -> list[tuple[str, float]]:
+    def rerank(self, query: str, pids: list[str], bs: int = 8) -> list[tuple[str, float]]:
         import torch
 
         if self._rr is None:
