@@ -14,7 +14,11 @@ import modal
 _HERE = Path(__file__).resolve()  # runs/modal_jobs/ locally, /root/ in the container
 ROOT = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/root")
 PROC = ROOT / "data" / "processed"
-MODEL = "Qwen/Qwen3.5-4B"
+MODELS = {  # policy model -> its vLLM flags (D54)
+    "qwen": ["Qwen/Qwen3.5-4B", "--language-model-only", "--reasoning-parser", "qwen3",
+             "--tool-call-parser", "qwen3_coder"],
+    "dicta": ["dicta-il/DictaLM-3.0-1.7B-Instruct", "--tool-call-parser", "hermes"],
+}  # fmt: skip
 CFG = {"k": 2, "workers": 24, "max_tokens": 4096, "gpu_mem": 0.5, "max_len": 32768}
 RULE = (
     " The\n  report covers only its own period and the comparison periods it prints. If three"
@@ -48,7 +52,7 @@ runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
     timeout=5 * 3600,
     volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol},
 )
-def run(adapter: str, variants: list[str], tag: str, smoke: int = 0) -> list[dict]:
+def run(adapter: str, variants: list[str], tag: str, smoke=0, model="qwen") -> list[dict]:
     import threading
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor
@@ -59,10 +63,9 @@ def run(adapter: str, variants: list[str], tag: str, smoke: int = 0) -> list[dic
 
     c = CFG
     srv = subprocess.Popen(
-        ["vllm", "serve", MODEL, "--served-model-name", "policy", "--language-model-only",
+        ["vllm", "serve", *MODELS[model], "--served-model-name", "policy",
          "--max-model-len", str(c["max_len"]), "--gpu-memory-utilization", str(c["gpu_mem"]),
-         "--reasoning-parser", "qwen3", "--enable-auto-tool-choice",
-         "--tool-call-parser", "qwen3_coder", "--port", "8000"],
+         "--enable-auto-tool-choice", "--port", "8000"],
     )  # fmt: skip
     for _ in range(180):
         try:
@@ -124,10 +127,11 @@ def run(adapter: str, variants: list[str], tag: str, smoke: int = 0) -> list[dic
 
 
 @app.local_entrypoint()
-def main(adapter: str, variants: str = "base,abstain", smoke: int = 0):
+def main(adapter: str, variants: str = "base,abstain", smoke: int = 0, model: str = "qwen"):
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
-    tag = f"{time.strftime('%Y%m%d-%H%M')}-{sha.stdout.strip()}" + ("-smoke" if smoke else "")
-    recs = run.remote(adapter, variants.split(","), tag, smoke)
+    tag = f"{time.strftime('%Y%m%d-%H%M')}-{sha.stdout.strip()}-{model}"
+    tag += "-smoke" if smoke else ""
+    recs = run.remote(adapter, variants.split(","), tag, smoke, model)
     out = PROC / "harness" / f"r2-{tag}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as f:
