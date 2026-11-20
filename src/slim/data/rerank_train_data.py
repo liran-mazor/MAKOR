@@ -297,7 +297,8 @@ def cands(n: str = "50") -> None:
 
     from slim.eval.search_test import bm25_rank, rrf
 
-    rows = [json.loads(line) for line in (SEARCH / "kaggle" / "corpus.jsonl").open("utf-8")]
+    corpus = (SEARCH / "kaggle" / "corpus.jsonl").open(encoding="utf-8")
+    rows = [json.loads(line) for line in corpus]
     pages: dict[str, list] = {}
     for r in rows:
         text = f"{r['ctx']}\n{r['text']}"
@@ -322,7 +323,78 @@ def cands(n: str = "50") -> None:
         print(f"positives in top {k}: {share:.3f}")
 
 
+def mine_in(n: str = "50") -> None:
+    """Pack the top-n candidates and their page text (context line first, as on dev) for the
+    Modal scoring run (runs/modal_jobs/mine_4b.py). Positives outside the top-n are scored
+    too, so every positive has a score for the 95% filter; `negs` scores the untuned baseline
+    on the top-n only."""
+    ranked = json.loads((SEARCH / "hybrid+ctx.json").read_text(encoding="utf-8"))
+    text = _search_text()
+    qs = [json.loads(line) for line in OUT.open(encoding="utf-8")]
+    out = SEARCH / "modal"
+    out.mkdir(exist_ok=True)
+    cands = {q["id"]: list(dict.fromkeys(ranked[q["id"]][: int(n)] + q["positives"])) for q in qs}
+    pages = {pid: text[pid] for pid in sorted({p for c in cands.values() for p in c})}
+    (out / "pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+    with (out / "cands.jsonl").open("w", encoding="utf-8") as f:
+        for q in qs:
+            row = {"qid": q["id"], "question": q["question"], "cands": cands[q["id"]]}
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(f"{out}: {len(qs)} questions, {len(pages)} pages")
+
+
+def _search_text() -> dict[str, str]:
+    lines = (SEARCH / "kaggle" / "corpus.jsonl").open(encoding="utf-8")
+    return {r["page_id"]: f"{r['ctx']}\n{r['text']}" for r in map(json.loads, lines)}
+
+
+NEGS = PROC / "rerank_train_negs.jsonl"
+
+
+def negs(n: str = "50", most: str = "15", keep: str = "0.95") -> None:
+    """Hard negatives (D52 step 2), one group per positive, from the untuned 4B's scores. The
+    pool is hybrid ranks 3-30 plus the 4B's top-15 non-positives, all from the top-n; a page
+    that prints any gold value is dropped (annual reports repeat figures). Per group, pages
+    scoring at least `keep` x that positive's score are dropped (positive-aware filter,
+    NV-Retriever); up to `most` kept, hardest first. Also prints the untuned 4B's hit@k on the
+    held-out reports, the baseline the runs are chosen against."""
+    from slim.eval.search_test import score
+
+    ranked = json.loads((SEARCH / "hybrid+ctx.json").read_text(encoding="utf-8"))
+    p4b = json.loads((SEARCH / "modal" / "4b-base.json").read_text(encoding="utf-8"))
+    text = {pid: _norm(t) for pid, t in _search_text().items()}
+    qs = [json.loads(line) for line in OUT.open(encoding="utf-8")]
+    gold_drops, counts, held = 0, [], {}
+    with NEGS.open("w", encoding="utf-8") as f:
+        for q in qs:
+            top, s = ranked[q["id"]][: int(n)], dict(map(tuple, p4b[q["id"]]))
+            if q["held_out"]:
+                held[q["id"]] = sorted(top, key=lambda p: -s[p])
+                continue
+            by_4b = [p for p in sorted(top, key=lambda p: -s[p]) if p not in q["positives"]]
+            pool = dict.fromkeys(p for p in top[2:30] + by_4b[:15] if p not in q["positives"])
+            gold = [_norm(v) for v in q["values"]]
+            clean = [p for p in pool if not any(g in text[p] for g in gold)]
+            gold_drops += len(pool) - len(clean)
+            for pos in q["positives"]:
+                ok = [p for p in sorted(clean, key=lambda p: -s[p]) if s[p] < float(keep) * s[pos]]
+                out = [[p, round(s[p], 4)] for p in ok[: int(most)]]
+                counts.append(len(out))
+                row = {"id": q["id"], "question": q["question"], "pos": [pos, round(s[pos], 4)]}
+                f.write(json.dumps(row | {"negs": out}, ensure_ascii=False) + "\n")
+    print(
+        f"{NEGS}: {len(counts)} groups, negatives per group mean {sum(counts) / len(counts):.1f}"
+        f", under 7: {sum(c < 7 for c in counts)}, none: {counts.count(0)}; "
+        f"pool pages dropped for printing a gold value: {gold_drops}"
+    )
+    hq = [{"id": q["id"], "gold": set(q["positives"])} for q in qs if q["held_out"]]
+    print("held-out, hybrid+ctx:", score(ranked, hq))
+    print("held-out, untuned 4B:", score(held, hq))
+
+
 if __name__ == "__main__":
     cmd = {"prepare": prepare, "write": write, "check": check, "collect": collect, "corpus": corpus}
     cmd["cands"] = cands
+    cmd["mine_in"] = mine_in
+    cmd["negs"] = negs
     cmd[sys.argv[1]](*sys.argv[2:])
