@@ -24,7 +24,7 @@ from slim.eval.search_test import PROC, load_pages, tokens
 RERANK_4B = "tomaarsen/Qwen3-Reranker-4B-seq-cls"
 RERANK_06B = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
 EMBED = "BAAI/bge-m3"
-FIRST_K, DEPTH, RRF_C, MAX_LEN = 50, 100, 60, 1024  # each list 100 deep, fused, top 50
+FIRST_K, DEPTH, RRF_C, MAX_LEN = 50, 100, 60, 2048  # top 50 fused; 2,048 tokens as trained (D52)
 TASK = (
     "Given a question about a Hebrew financial report, retrieve the report page that "
     "contains the figures needed to answer it"
@@ -94,7 +94,7 @@ class Search:
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         tok = AutoTokenizer.from_pretrained(self.reranker, padding_side="left")
         m = AutoModelForSequenceClassification.from_pretrained(
-            self.reranker, torch_dtype=torch.float16 if dev == "cuda" else torch.float32
+            self.reranker, torch_dtype=torch.bfloat16 if dev == "cuda" else torch.float32
         )
         m.config.pad_token_id = tok.pad_token_id
         if self.adapter:
@@ -112,7 +112,7 @@ class Search:
 
         def cut(d: str) -> str:  # keep the suffix: trim the page, never the prompt end
             ids = tok(d, add_special_tokens=False)["input_ids"]
-            return d if len(ids) <= MAX_LEN - 200 else tok.decode(ids[: MAX_LEN - 200])
+            return d if len(ids) <= MAX_LEN - 256 else tok.decode(ids[: MAX_LEN - 256])
 
         texts = [
             f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {cut(self.text[p])}{SUF}"
