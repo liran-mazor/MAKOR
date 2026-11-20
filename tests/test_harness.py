@@ -65,6 +65,16 @@ def test_grade_tolerance_and_unanswerable():
     assert not grade(Q, None)["answered"]
 
 
+def test_citation_supported_by_another_page():
+    pages = PAGES | {"acme_2025_FY_p3": "סיכום: רווח נקי (48,757)"}
+    q = Q | {"values": ["48,757"]}
+    other = {"value": "4.29", "unit": "%", "pages": [3]}
+    g = grade(q, other, pages)
+    assert g["correct"] and not g["cited_gold"] and g["cited_ok"]
+    assert not grade(q, other | {"pages": [1]}, pages)["cited_ok"]
+    assert not grade(Q, other, pages)["cited_ok"]  # no input values: gold pages only
+
+
 def test_full_correct_run():
     r = go(
         Q,

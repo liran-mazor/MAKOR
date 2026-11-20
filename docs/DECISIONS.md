@@ -91,6 +91,8 @@ About 10% of test questions are deliberately unanswerable from the filing. Answe
 
 **Why:** accuracy and cost carry the claim. Citation accuracy and hallucination rate carry trust. Without unanswerable questions, a model that always answers looks perfect.
 
+**Grader as built (2026-11-20):** accuracy is the final number within 0.5% of the gold answer. Citation accuracy passes when the gold pages are cited, or when the cited pages print every input value of the question (a summary table can repeat a figure). Both counts are logged; the strict one stays as a check. All 90 dev input values are found on their gold pages.
+
 **Logged but not tabled:** tokens per answer (folded into cost) and Hebrew-answer rate. Both stay in the logs for failure analysis.
 
 ## D8 — No GSM8K warmup (2026-09-27)

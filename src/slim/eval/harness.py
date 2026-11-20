@@ -17,6 +17,7 @@ answer, the grade and automatic failure tags (process vs content, D24 item 2).
 import csv
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -138,28 +139,46 @@ def check_answer(args: dict, pages: set[int]) -> str | None:
     return "; ".join(problems) or None
 
 
-def grade(q: dict, final: dict | None) -> dict:
-    """-> correct, cited_gold, hallucination (D7). `final` is the accepted answer args."""
+NUM = re.compile(r"\(?-?\d[\d,]*\.?\d*\)?")
+
+
+def page_numbers(text: str) -> set[float]:
+    """Every number printed on a page, sign dropped ('(1,234)' and '1,234' both -> 1234)."""
+    return {abs(x) for x in map(number, NUM.findall(text)) if x is not None}
+
+
+def supported(q: dict, cited: set[int], page_text: dict[str, str]) -> bool:
+    """The cited pages print every input value of the question (a page other than the gold
+    one can carry the same figure, e.g. a summary table). No input values -> gold pages only."""
+    vals = [abs(v) for v in map(number, q.get("values") or []) if v is not None]
+    if not vals:
+        return q["gold_pages"] <= cited
+    found = set().union(*(page_numbers(page_text.get(f"{q['filing']}_p{p}", "")) for p in cited))
+    return all(v in found for v in vals)
+
+
+def grade(q: dict, final: dict | None, page_text: dict[str, str] | None = None) -> dict:
+    """-> correct, cited_gold (the gold pages are cited), cited_ok (gold cited, or the cited
+    pages print every input value), hallucination (D7). `final` is the accepted answer args."""
     unanswerable = q["type"] == "unanswerable"
+    no = {"cited_gold": False, "cited_ok": False}
     if final is None:
-        return {"answered": False, "correct": False, "cited_gold": False, "hallucination": False}
+        return {"answered": False, "correct": False, "hallucination": False} | no
     abstained = final.get("not_in_report") is True
     if unanswerable:
-        return {
-            "answered": True,
-            "correct": abstained,
-            "cited_gold": abstained,
-            "hallucination": not abstained,
-        }
+        ok = {"cited_gold": abstained, "cited_ok": abstained}
+        return {"answered": True, "correct": abstained, "hallucination": not abstained} | ok
     if abstained:
-        return {"answered": True, "correct": False, "cited_gold": False, "hallucination": False}
+        return {"answered": True, "correct": False, "hallucination": False} | no
     v, g = number(final["value"]), number(q["answer"])
     correct = v is not None and abs(v - g) <= TOL * abs(g)
     cited = set(final.get("pages") or [])
+    gold = q["gold_pages"] <= cited
     return {
         "answered": True,
         "correct": correct,
-        "cited_gold": q["gold_pages"] <= cited,
+        "cited_gold": gold,
+        "cited_ok": gold or supported(q, cited, page_text or {}),
         "hallucination": not correct,  # a confident wrong answer
     }
 
@@ -167,7 +186,7 @@ def grade(q: dict, final: dict | None) -> dict:
 def tags(q: dict, rec: dict) -> list[str]:
     """Automatic first-pass failure tags: process (tool use, form, budget) vs content."""
     g, out = rec["grade"], []
-    if g["correct"] and (g["cited_gold"] or q["type"] == "unanswerable"):
+    if g["correct"] and (g["cited_ok"] or q["type"] == "unanswerable"):
         return out
     if not g["answered"]:
         out.append("process:turn_budget")
@@ -186,7 +205,7 @@ def tags(q: dict, rec: dict) -> list[str]:
         out.append("content:gold_not_read")
     elif g["answered"] and not g["correct"] and g["hallucination"]:
         out.append("content:wrong_value")
-    if g["correct"] and not g["cited_gold"]:
+    if g["correct"] and not g["cited_ok"]:
         out.append("content:bad_citation")
     return out
 
@@ -277,7 +296,7 @@ def run_question(
         if final is not None:
             break
     rec |= {"turns": turn, "seconds": round(time.time() - t0, 1), "final": final, "messages": msgs}
-    rec["grade"] = grade(q, final)
+    rec["grade"] = grade(q, final, page_text)
     rec["tags"] = tags(q, rec)
     return rec
 
@@ -313,15 +332,16 @@ def dev_set() -> list[dict]:
     for r in csv.DictReader(DEV.open(encoding="utf-8-sig")):
         stem = r["file"].removesuffix(".pdf")
         gold = {int(r[c]) for c in ("page_1", "page_2") if r[c].strip()}
-        out.append({**r, "filing": stem, "gold_pages": gold})
+        vals = [r[c] for c in ("value_1", "value_2") if r[c].strip()]
+        out.append({**r, "filing": stem, "gold_pages": gold, "values": vals})
     return out
 
 
 def summary(path: Path) -> None:
     recs = [json.loads(line) for line in path.open(encoding="utf-8")]
     n = len(recs)
-    for key in ("answered", "correct", "cited_gold", "hallucination"):
-        print(f"{key}: {sum(r['grade'][key] for r in recs)}/{n}")
+    for key in ("answered", "correct", "cited_gold", "cited_ok", "hallucination"):
+        print(f"{key}: {sum(r['grade'].get(key, 0) for r in recs)}/{n}")
     counts: dict[str, int] = {}
     for r in recs:
         for t in r["tags"]:
