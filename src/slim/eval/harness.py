@@ -14,6 +14,7 @@ answer, the grade and automatic failure tags (process vs content, D24 item 2).
     -> data/processed/harness/<tag>.jsonl (resumable), then a summary
 """
 
+import ast
 import csv
 import json
 import os
@@ -122,17 +123,49 @@ def number(s: str) -> float | None:
     return -v if neg else v
 
 
+def flag(v) -> bool:
+    """not_in_report as the model sent it: true, or the string "true" (small models quote it)."""
+    return v is True or str(v).strip().lower() == "true"
+
+
+def as_pages(v) -> list[int] | None:
+    """Cited pages as ints ("55" -> 55); None if any entry is not a page number."""
+    try:
+        return [int(str(p).strip()) for p in (v or [])]
+    except ValueError:
+        return None
+
+
+def echo_last(code: str) -> str:
+    """REPL-style: if the code ends in a bare expression, print its value too."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code  # the sandbox reports the error
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last = tree.body[-1].value
+        is_print = isinstance(last, ast.Call) and getattr(last.func, "id", "") == "print"
+        if not is_print:
+            tree.body[-1] = ast.Expr(
+                ast.Call(ast.Name("print", ast.Load()), [last], []), lineno=0, col_offset=0
+            )
+            return ast.unparse(ast.fix_missing_locations(tree))
+    return code
+
+
 def check_answer(args: dict, pages: set[int]) -> str | None:
     """Deterministic form checks. Returns the problem to show the model, or None if accepted."""
-    if args.get("not_in_report") is True:
+    if flag(args.get("not_in_report")):
         return None
     problems = []
     if number(args.get("value", "")) is None:
         problems.append("value must be one number, e.g. 4.29")
     if not str(args.get("unit", "")).strip():
         problems.append("give the unit")
-    cited = args.get("pages") or []
-    if not cited:
+    cited = as_pages(args.get("pages"))
+    if cited is None:
+        problems.append("pages must be page numbers")
+    elif not cited:
         problems.append("cite the page(s) the numbers came from")
     elif bad := [p for p in cited if p not in pages]:
         problems.append(f"pages {bad} are not in this report")
@@ -157,6 +190,24 @@ def supported(q: dict, cited: set[int], page_text: dict[str, str]) -> bool:
     return all(v in found for v in vals)
 
 
+SCALES = (("מיליארד", 1e9), ("מיליון", 1e6), ("מיליוני", 1e6), ("אלפי", 1e3), ("אלף", 1e3))
+
+
+def scale(unit) -> float | None:
+    """Money scale of a unit: 'אלפי ש"ח' -> 1e3, 'מיליוני ש"ח' -> 1e6, 'ש"ח' -> 1; else None."""
+    u = str(unit or "")
+    for word, f in SCALES:
+        if word in u:
+            return f
+    return 1.0 if 'ש"ח' in u or "₪" in u else None
+
+
+def same_amount(v: float, unit, g: float, gold_unit) -> bool:
+    """The same money amount at another scale (40.651 מיליון ש"ח == 40,651 אלפי ש"ח)."""
+    a, b = scale(unit), scale(gold_unit)
+    return a is not None and b is not None and abs(v * a - g * b) <= TOL * abs(g * b)
+
+
 def grade(q: dict, final: dict | None, page_text: dict[str, str] | None = None) -> dict:
     """-> correct, cited_gold (the gold pages are cited), cited_ok (gold cited, or the cited
     pages print every input value), hallucination (D7). `final` is the accepted answer args."""
@@ -164,15 +215,17 @@ def grade(q: dict, final: dict | None, page_text: dict[str, str] | None = None) 
     no = {"cited_gold": False, "cited_ok": False}
     if final is None:
         return {"answered": False, "correct": False, "hallucination": False} | no
-    abstained = final.get("not_in_report") is True
+    abstained = flag(final.get("not_in_report"))
     if unanswerable:
         ok = {"cited_gold": abstained, "cited_ok": abstained}
         return {"answered": True, "correct": abstained, "hallucination": not abstained} | ok
     if abstained:
         return {"answered": True, "correct": False, "hallucination": False} | no
     v, g = number(final["value"]), number(q["answer"])
-    correct = v is not None and abs(v - g) <= TOL * abs(g)
-    cited = set(final.get("pages") or [])
+    correct = v is not None and (
+        abs(v - g) <= TOL * abs(g) or same_amount(v, final.get("unit"), g, q.get("unit"))
+    )
+    cited = set(as_pages(final.get("pages")) or [])
     gold = q["gold_pages"] <= cited
     return {
         "answered": True,
@@ -217,6 +270,12 @@ Chat = Callable[[list[dict], list[dict]], tuple[dict, dict]]  # -> (message, usa
 SearchFn = Callable[[str, str, int], list[tuple[str, float]]]
 
 
+def counter(left: int) -> str:
+    """The turn counter every tool result ends with. A "answer now" nudge near the end was
+    tried on dev and turned unanswered questions into wrong answers (D54), so it is plain."""
+    return f"[turns left: {left}]"
+
+
 def page_no(pid: str) -> int:
     return int(pid.rsplit("_p", 1)[1])
 
@@ -246,7 +305,7 @@ def run_question(
         msgs.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
-            msgs.append({"role": "user", "content": f"Call a tool or answer. [turns left: {left}]"})
+            msgs.append({"role": "user", "content": f"Call a tool or answer. {counter(left)}"})
             continue
         for c in calls:
             name = c["function"]["name"]
@@ -280,7 +339,7 @@ def run_question(
                 else:
                     out, rec["tool_errors"] = "error: no such page", rec["tool_errors"] + 1
             elif name == "python":
-                r = run_python(str(args.get("code", "")))
+                r = run_python(echo_last(str(args.get("code", ""))))
                 out = (
                     r["stdout"] + ("\n" + r["error"] if r["error"] else "")
                 ).strip() or "(no output)"
@@ -290,7 +349,7 @@ def run_question(
                 {
                     "role": "tool",
                     "tool_call_id": c.get("id", ""),
-                    "content": f"{out}\n[turns left: {left}]",
+                    "content": f"{out}\n{counter(left)}",
                 }
             )
         if final is not None:

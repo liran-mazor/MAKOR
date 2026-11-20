@@ -132,3 +132,36 @@ def test_bad_tool_calls_are_errors_not_crashes():
     r = go(Q, [bad], [call("read_page", page=99)], [call("rm", path="/")],
            [call("answer", not_in_report=True)])  # fmt: skip
     assert r["tool_errors"] == 3 and r["grade"]["answered"]
+
+
+def test_tolerant_answer_forms():
+    from slim.eval.harness import as_pages, flag
+
+    assert flag("true") and flag(True) and not flag("false") and not flag(None)
+    assert check_answer({"not_in_report": "true"}, {1}) is None
+    assert as_pages(["55", 3]) == [55, 3] and as_pages(["p5"]) is None
+    assert check_answer({"value": "4.29", "unit": "%", "pages": ["2"]}, {1, 2, 3}) is None
+    assert grade(UNANS, {"not_in_report": "true"})["correct"]
+
+
+def test_python_echoes_last_expression():
+    from slim.eval.harness import echo_last
+    from slim.sandbox import run
+
+    assert run(echo_last("x = 3\nx * 2"))["stdout"].strip() == "6"
+    assert run(echo_last("print(1)"))["stdout"].strip() == "1"
+    assert echo_last("x = 1") == "x = 1"
+
+
+def test_counter_is_plain():
+    from slim.eval.harness import counter
+
+    assert counter(1) == "[turns left: 1]"
+
+
+def test_same_amount_at_another_scale():
+    q = Q | {"answer": "40651", "unit": 'אלפי ש"ח'}
+    assert grade(q, {"value": "40.651", "unit": 'מיליון ש"ח', "pages": [2]})["correct"]
+    assert grade(q, {"value": "40651", "unit": 'אלפי ש"ח', "pages": [2]})["correct"]
+    assert not grade(q, {"value": "40.651", "unit": 'אלפי ש"ח', "pages": [2]})["correct"]
+    assert not grade(Q, {"value": "0.0429", "unit": "יחס", "pages": [2]})["correct"]

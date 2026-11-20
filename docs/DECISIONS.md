@@ -642,3 +642,22 @@ Gains over step 1, paired bootstrap 95% CI: Qwen hit@10 +0.15 [+0.03, +0.27], hi
 - **Cost:** COST_MODEL keeps GPT-5.5 prices as the estimate until the pick.
 
 **Why:** the papers come out ~Apr–May 2027; a reference picked in Nov 2026 would be a generation old by then, and reviewers would call it weak. Nothing is lost by waiting, because the reference runs the test and faithfulness sets once, at the end.
+
+## D54 — Harness model: Qwen3.5-4B; first harness tuning round on dev (2026-11-20)
+
+**Smoke test** (first 10 dev questions, same frozen harness, hybrid search without the reranker since the rented A16 had 16 GB): Qwen3.5-4B 3/10, DictaLM-3.0-1.7B-Instruct 0/10, Olala-v1.0-mini-7A1B 0/10 (free OVHcloud endpoint). Olala and DictaLM mostly ran out of turns or never found the page. **Chose:** tune the harness on Qwen3.5-4B (thinking on, vLLM `qwen3_coder` tool parser, 4,096 output tokens per turn). The other candidates run once the harness is frozen (D14), as agreed.
+
+**Tuning round 1** (every other dev question, 30, none unanswerable by chance; one sample each, so ±15 points of noise):
+
+| Harness | Correct | Cited OK | No answer | Wrong answer | Avg turns |
+|---|---|---|---|---|---|
+| v0 (as built) | 8 | 10 | 10 | 10 | 9.6 |
+| v1: fixes below + "answer now" nudge at 2 turns left | 7 | 11 | 9 | 13 | 8.5 |
+| v2: v1 + "stop after three empty searches" rule | 7 | 11 | 5 | 15 | 8.3 |
+
+Paired v1 − v0 −0.03 (95% CI −0.20 to +0.13); v2 − v0 −0.03 (−0.17 to +0.10).
+- **Kept** (correctness fixes, unit-tested): python echoes the value of a last bare expression, as a REPL does (the model lost 3–4 turns to code without print); `not_in_report` and page numbers sent as strings are accepted; the grader counts the same money amount at another scale as correct (40.651 מיליון ש"ח = 40,651 אלפי ש"ח).
+- **Dropped:** the "answer now" nudge and the "three empty searches" rule. They cut unanswered questions but turned them into wrong answers, which costs trust (D7) with no gain in accuracy.
+- **Main failure is search:** the gold page never reached the model in 15 of 30 questions, with hybrid search alone and top 5. The next round needs the trained reranker (D52) in the loop, a GPU with room for both models (24 GB+), the other half of dev (it holds all 15 unanswerable questions), and k≥3 samples per question.
+
+**Cost:** Vultr A16 (16 GB) ~3 h, $1.42 of credit; ~70 tokens/s across 16 parallel questions, so one 30-question pass took ~45 min.
