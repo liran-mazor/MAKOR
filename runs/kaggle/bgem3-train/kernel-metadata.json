@@ -1,0 +1,16 @@
+{
+  "id": "liranmazor/slim-bgem3-train",
+  "title": "slim-bgem3-train",
+  "code_file": "slim-bgem3-train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["liranmazor/slim-train-corpus"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

@@ -9,8 +9,17 @@ authors = [
 ]
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "anthropic>=2.11.0",
+    "bm25s>=0.3.16",
     "pymupdf>=1.28.2",
     "pymupdf4llm>=1.28.2",
+]
+
+[project.optional-dependencies]
+search = [
+    "peft>=0.22.0",
+    "sentence-transformers>=6.3.0",
+    "transformers>=5.23.0",
 ]
 
 [build-system]
@@ -23,6 +32,10 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Kaggle notebooks-as-scripts: pip install before imports, written for the Kaggle editor
+"runs/kaggle/**" = ["E402", "E501", "E741", "B007", "B905"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

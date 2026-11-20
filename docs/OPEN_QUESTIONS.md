@@ -12,7 +12,6 @@ Questions that are not decided yet. When one is answered, it moves to `DECISIONS
 | Q7 | Does TASE allow publishing questions, answers and cell references from the filings? The 2026-10-20 reply covers downloading only (D32). | Benchmark release | 2026-11-03 (D32) |
 | Q8 | Which ACL 2027 workshop for each paper? The accepted-workshop list is not out yet; FinNLP for paper 1 if it runs there (D29). Paper 2's fallback is an EMNLP 2027 workshop (D40). | Submission | 2026-11-01 |
 | Q9 | Is MAKOR free on GitHub? Web and Hugging Face are clear (D34). | Release | 2026-11-03 |
-| Q10 | Which retrieval for `search_report`: BM25, BGE-M3 or a hybrid? Picked by hit rate on the dev set (did the gold page come back). | Phase 2 search tool | 2026-10-01 |
 | Q11 | What makes paper 2's arms "solid" by the ~10 Apr freeze? Write the bar before the arms run. If they miss it and paper 2 moves to an EMNLP 2027 workshop, which sealed set measures them, since the test and faithfulness sets are opened only once (D36)? | Phase 3b start | 2026-11-16 (D40) |
 | Q12 | Does the D27 open teacher also write a playbook, as an arm beside GPT-5.5's (A2)? Open weights and no API spend; it would show whether the gain needs a frontier writer. | Phase 3b start | 2026-11-16 (D40) |
 | Q13 | What margins count as "training's accuracy" and "no cost to faithfulness" for paper 2? A claim of no difference needs its margin fixed in advance, from the same power calculation as Q1, and it may need more test questions. | Test freeze, ~15 Jan | 2026-11-16 (D40) |

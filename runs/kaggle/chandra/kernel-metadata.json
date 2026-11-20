@@ -1,0 +1,16 @@
+{
+  "id": "liranmazor/slim-chandra",
+  "title": "slim-chandra",
+  "code_file": "slim-chandra.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["liranmazor/slim-filings"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

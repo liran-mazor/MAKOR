@@ -531,3 +531,94 @@ The two-week time box stays as the plan, not as a reason to drop them.
 **Rejected:** pivoting the project to jailbreak research (a solo project against lab teams, and paper 1 is nearly built); building an attack stack (game framing, code words, split steps), catalogued since 2023-24 and a bad look in a public portfolio; probe defenses against adaptive prompt injection in filings (50-90 H100-hours, likely "probe broken"); training a model to evade probes (closest to an attack recipe).
 
 **Risk:** H1 stays paper 1's one claim (D40); this is a secondary result, reported as a null if refusals don't move. Small models (1.7-4B) may show weak signals.
+
+## D47 — Vision on chart and image-only pages: Claude Sonnet 5.5 with zoom crops; applies D25 and the D24 amendment (2026-11-19)
+
+**Chose:** the 307 pages labeled chart (265) or image-only (42) by the cheap labeler (D39, `labels.py`) are read once by Claude Sonnet 5.5 with the frozen prompt `runs/vision/prompt.md`, which tells it to crop and enlarge small labels before reading them. The output is cached beside the Docling parse and given to every model, GPT-5.5 included. Runs went through Claude Code subagents on Liran's subscription, so the marginal cost was $0; the cost model reports the API-price equivalent (~$12 at $2/$10 per million tokens, Anthropic pricing checked 2026-11-19).
+
+**Labeler check:** against the gold `kind` column, all 22 gold chart pages are labeled chart and every gold table page keeps its table flag; one non-chart gold page (Phoenix FY p308) is labeled chart, which only costs one extra vision call.
+
+**Test, 30 gold chart cells on 22 pages (found / beside label / full cell):** Docling + fix 4 / 1 / 0; Claude Sonnet 5.5 28 / 16 / 11; Claude Sonnet 5.5 with zoom crops 28 / 18 / 13; Claude Opus 5.5 (zoomed on its own) 30 / 18 / 14. Opus and Sonnet-with-zoom are within one full cell on 30, so the cheaper one is chosen. Chandra-OCR-2 (open, 5B, fp16 on a free Kaggle T4, ~154 s a page) 26 / 14 / 9: close, and free, but behind Sonnet with zoom on every level; its weights' licence (modified OpenRAIL-M) also puts terms on outputs, which matters for a public dataset.
+
+**Why:** chart values are drawn as pictures, so no text parser sees them (Docling found 4 of 30). Zoom crops, not the bigger model, closed most of the gap. Claude, not GPT-5.5, does the reading, so the reference model has no hand in the shared parse.
+
+**Rejected:** Opus 5.5 (twice the price for one more full cell on 30); GPT-5.5 as reader (it is the reference model, D38); vision on every page (tables keep Docling per D45; reopened only if a later test shows vision gains on table cells).
+
+**Caveat:** the subagents ran the prompt through Claude Code, not a bare API call, so the page images, prompt and model name are logged for repeat runs; a reviewer can rerun the same prompt through the API.
+
+## D48 — Hebrew press pitch (Geektime, Calcalist, TheMarker) only after submission, arXiv and the MAKOR release; applies D34 and D44 (2026-11-20)
+
+**Chose:** no press contact before paper 1 is submitted (~25 April 2027). After submission, once the arXiv version and the MAKOR release are public, pitch Geektime first (tech readers), then Calcalist and TheMarker with the finance angle: the first Hebrew financial-report benchmark, and what training does to whether a small model reads what it cites. The pitch is one page: the question, the one headline number with its error bar, and links to the paper, MAKOR and the code.
+
+**Why:** press before submission can reveal the authors and break the anonymous review (D34). Before results there is nothing true to say. After release, journalists can check every claim, and the Hebrew angle is the story.
+
+**Rules:** claims in the pitch are only what the paper reports, with its error bars. The work is presented as personal research on public filings; the Phoenix link is disclosed, not used as the hook (D15, D44). Nothing goes out that is not already in the arXiv version.
+
+**Order:** press goes one outlet at a time, never several at once: Geektime first; if they pass or stay silent for a week, Calcalist, then TheMarker. On release day, post (not pitch) to the Hugging Face dataset page, Hacker News, r/LocalLLaMA and the Hebrew NLP communities, with a note to Dicta.
+
+**Rejected:** pitching early for attention (breaks anonymity, no results); paid or sponsored placement (not independent).
+
+## D49 — Search tool: hybrid search with context lines, then Qwen3-Reranker-4B; closes Q10, applies D39 (2026-11-20)
+
+**Chose:** `search_report` searches one filing. Step 1 is hybrid search over each page's text (Docling parse, vision text from D47, section heading) with its Haiku-written context line (D39) in front: BM25 with light Hebrew prefix stripping and BGE-M3 dense vectors, merged by reciprocal rank fusion (c = 60), top 50. Step 2: Qwen3-Reranker-4B (open, Apache-2.0) rescores those 50 and the model gets the top k. Whole pages are cut at ~1,800 tokens before reranking; a chunked variant (pages split at ~1,800 characters, each chunk headed by its context line, page = best chunk) is still running and replaces whole pages only if it scores higher on dev.
+
+**Test, 45 answerable dev questions, 87 gold pages (hit@1 / hit@5 / hit@10):**
+
+| Setup | hit@1 | hit@5 | hit@10 |
+|---|---|---|---|
+| BM25 | 0.13 | 0.36 | 0.59 |
+| BM25 + context line | 0.15 | 0.38 | 0.59 |
+| BGE-M3 | 0.07 | 0.25 | 0.38 |
+| BGE-M3 + context line | 0.18 | 0.47 | 0.58 |
+| Hybrid + context line (step 1) | 0.16 | 0.51 | 0.61 |
+| + bge-reranker-v2-m3 | 0.13 | 0.43 | 0.62 |
+| **+ Qwen3-Reranker-4B (chosen)** | 0.20 | 0.59 | **0.76** |
+| + Claude Haiku 5.5 reading the top 20 together (ceiling only) | 0.32 | 0.76 | 0.81 |
+
+Gains over step 1, paired bootstrap 95% CI: Qwen hit@10 +0.15 [+0.03, +0.27], hit@5 +0.08 [−0.03, +0.20]; bge hit@10 +0.01 [−0.07, +0.09]; Haiku hit@10 +0.20 [+0.13, +0.27]. Step 1's top 50 holds 97% of gold pages, so the reranker is not starved. Runs: Kaggle kernels `liranmazor/slim-bgem3` v1, `slim-rerank` v1 (bge) and v2 (Qwen); rankings in `data/processed/search_test/`; code `src/slim/eval/search_test.py`, `llm_rerank.py`.
+
+**Why:** the context line lifts dense search (hit@10 0.38 → 0.58) but not BM25, because within one filing every page shares the company and period. The reranker reads question and page together, which the first step cannot. Qwen is open and local, so every model gets the same search at no API cost.
+
+**Rejected:** bge-reranker-v2-m3 (no gain); Claude Haiku as the reranker, though it scored best: to rank, it reads the pages and finds the figures, which is part of the job paper 1 measures in the small model, and every search in every RL rollout would be a paid call. It is reported only as the ceiling. A vector database (5K pages fit in a 10 MB array).
+
+**Caveats:** the bootstrap resamples questions, not filings (EVAL_PROTOCOL asks for filings on the final eval). The Haiku number came from Claude Code subagents on the subscription, not a bare API call; the API path is in `llm_rerank.py`. Qwen3-Reranker-4B takes ~54 s a question on a T4 (2,420 s for 45), too slow for RL rollouts as is (D50).
+
+## D50 — Fine-tune a small open reranker on training filings, to match the 4B at RL speed (2026-11-20)
+
+**Chose:** fine-tune Qwen3-Reranker-0.6B on questions written from pages of the training filings only (never a dev or test filing). Each question's source page is the positive; the other top-50 pages from step 1 in the same filing are the hard negatives, after dropping any that print the answer value. The bar, set now before training: the tuned 0.6B must reach at least the untuned 4B's dev hit@10 (0.76) at several times its speed. If it falls short, LoRA on the 4B is the fallback; if neither clears the bar, the untuned 4B stays (D49).
+
+**Why:** a reranker trained on this exact kind of page usually beats general ones, and a 0.6B model is fast enough to sit inside thousands of RL searches. Questions written from known pages give labels without a frontier model ranking anything at search time.
+
+**Amended 2026-11-20 (Q15 answered, setup):** the questions were written by Claude Haiku subagents on the subscription (no API spend), two per page from 574 table and chart pages of the 15 slice filings, never a dev gold page; 1,003 kept, 7 dropped because the answer was not printed on the page. There are no separate training filings yet (all 15 carry dev questions), so the honest score is 3-fold cross-validation by filing: each fold's model is scored only on dev questions from the 5 filings it never trained on. Hard negatives are BM25 pages of the same filing that do not print the answer. LoRA r=16 on the 0.6B, 2 epochs, softmax over 1 positive and 7 negatives, on a Kaggle T4. The model trained on all 15 filings has seen dev filings' other pages, so it is never used for dev numbers; it is meant for new filings (test, RL). Dev harness runs use the untuned 4B, or the fold models once their adapters are saved. **Result 2026-11-20 (Kaggle `slim-rerank-ft`, 7.4 GPU-hours on a T4): the bar is missed.** Dev hit@10 over 45 questions: untuned 0.6B 0.54, fine-tuned 0.6B (cross-validated) 0.69, untuned 4B 0.76, plain hybrid 0.61. Fine-tuning lifted the 0.6B by 15 points, but it stays 7 points under the 4B; its gain over plain hybrid (+0.08, 95% CI -0.01 to +0.18) is not clear of zero. Speed: 7.5 s per question against ~54 s for the 4B on a T4. So the untuned 4B stays the search (D49). The fallback, LoRA on the 4B, would take roughly 7 times the 0.6B's training time (over a day of T4 time for 3 folds), so it waits for a decision on GPU budget. Also tested the same night: reranking 1,800-character chunks instead of whole pages gives the 4B the same hit@10 (0.76), so pages stay.
+
+**Cohere check, 2026-11-20:** Cohere's closed rerankers on the same 45 questions and the same 50 candidate pages (trial key, `slim.eval.cohere_rerank`): hit@10 Rerank 3.5 0.69, Rerank 4.0 fast 0.69, Rerank 4.0 pro 0.76, against 0.76 for the open Qwen3-Reranker-4B (pro vs 4B: 0.00, 95% CI -0.10 to +0.10). The open 4B ties the best commercial reranker, so nothing is lost by staying open.
+
+## D51 — Sandbox and harness v0, before tuning (2026-11-20)
+
+**Chose:**
+- **Sandbox (dev and slice):** model code runs in a fresh `python -I -S` process in an empty temp folder, with no inherited environment (no API keys), a 10 s timeout, 20K characters of output and 1 GB of memory (Linux). An audit hook in that process blocks new imports, files, processes, network, native code and introspection tricks; only math, decimal, statistics and a few other pure modules are loaded. 19 escape tests pass (2 skip on Windows). Before RL rollouts it also runs inside an OS jail (container or nsjail, no network), since an audit hook is one layer.
+- **Search tool:** D49's search as code (`slim.eval.search_report`); its first stage reproduces the scored rankings on all 45 dev questions. It returns the top 5 pages with a 300-character snippet.
+- **Harness v0** (`slim.eval.harness`): the D20 tools plus an `answer` tool for the fixed final form. Pre-answer checks reject an answer whose value is not one number, has no unit, cites no page or cites a page outside the report; the model sees why and can retry. Every tool result ends with the turns left; the cap is 12. Pages are shown up to 15K characters. Grading: within 0.5% of gold (D7); citation counts when every gold page is cited. Each failure gets automatic tags, process (turn budget, answer form, tool error) or content (gold page never found, found but not read, wrong value, wrong abstain, bad citation, hallucination), as a first pass for the D24 tagging. Any OpenAI-style chat endpoint works (vLLM, llama.cpp, the OpenAI API).
+- **Own loop, not Inspect AI yet:** about 300 lines with tests, so every message the model sees is visible and testable. Moving to Inspect AI stays proposed for phase 3 (EVAL_PROTOCOL).
+
+**Why:** the sandbox and the harness are what every model is measured through, so both are tested before any model runs (CLAUDE.md). Turn cap, top-k, snippet size and page cap are starting values: they are tuned on dev failure tags, then frozen before SFT (D24).
+
+**Open:** tuning on dev failures needs a served model (GPU); not run yet.
+
+## D52 — Training recipe for the 4B reranker (D50's fallback), set before any data is written (2026-11-20)
+
+**Chose:** LoRA on Qwen3-Reranker-4B (seq-cls), trained only on 18 annual reports for 2024 (banks, insurers, investment and credit houses), none of them a dev or test filing. Ranked by expected gain per dollar (review by an Opus research agent, 2026-11-20):
+1. **Questions shaped like the real ones:** about 3–5K questions written by Claude Haiku subagents (subscription), at least half combining two figures from two pages of the same report (ratio, difference, growth), worded away from the row labels. Both pages are positives. Each question is kept only if both values are printed on their pages and a second Haiku pass, given just those pages, reaches the same answer.
+2. **Hard negatives from our own search:** taken from the hybrid top-50 the reranker actually sees (ranks about 3–30) and from the untuned 4B's top misses; 7–15 per question. Any page that prints a gold value is dropped (annual reports repeat figures), and negatives scoring above 95% of the positive's score are dropped (positive-aware filtering, NV-Retriever, arXiv 2407.15831).
+3. **Labels:** the source pages are the labels. Haiku is not a teacher to copy (its own ceiling, 0.80, leaves little room).
+4. **Loss:** softmax cross-entropy over one positive and its negatives (one group per positive; the other positive is not a negative), against one comparison run with Qwen's own yes/no scoring. LoRA r 16–32 on all linear layers, learning rate about 1e-4, 1–2 epochs, pages up to 1,536–2,048 tokens.
+5. **Blend:** interpolate the LoRA weights with the base model (WiSE-FT, arXiv 2109.01903), scale 0.25–1.0, to limit forgetting.
+- **Selection:** 3 of the 18 reports are held out, with their own Haiku questions, to choose the run, the blend scale and the checkpoint. Dev is scored once, at the end, against D50's bar (above the untuned 4B's 0.76).
+- **Compute:** Modal, free $30 a month (~7 H100-hours), spend limit set so the card is never charged.
+- **Context lines (D39):** written for all 7,312 pages (updated 2026-11-20), since candidates come from searching whole reports with the "+ctx" hybrid, so every page needs one. The API had no credit, so Haiku subagents wrote them (DATA_CARD). Vision (D47) is skipped for these reports: questions come from table pages.
+
+**Why:** the 0.6B run (D50) trained on single-value questions with keyword-search negatives, while real questions need two pages; matching the query distribution (Promptagator, arXiv 2209.11755; InPars-v2, arXiv 2301.01820) and negatives from the deployed first stage (LCE, arXiv 2101.08751) are the measured big levers. Loss and LoRA settings matter less. Removing negatives that print the answer prevents training the model to push correct pages down.
+
+**Caveat:** 45 dev questions cannot show a gain under about 10 points (Cohere vs 4B: 0.00, CI ±0.10), so a small real gain may read as a tie.
+
+**Frontier:** reasoning rerankers that think before scoring (Rank1, arXiv 2502.18418; ReasonRank, arXiv 2508.07050) lead on reasoning-heavy benchmarks but are too slow for RL search; possible later as a one-off upper bound.

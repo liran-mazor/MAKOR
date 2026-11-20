@@ -21,7 +21,7 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **[locked]** The same agent harness for every model: the same tools, the same context and the same turn cap. Only the model changes.
 - **[locked, D38]** GPT-5.5 is a reference, not a competitor: the same frozen harness, medium reasoning, one sample per question, Flex tier. It runs on the 60-question dev slice, one logged prompt check on **dev**, the test set once and the faithfulness set once. No prompt tuning race.
 - **[locked, D40]** Paper 2's arms add one playbook slot to this harness and change nothing else. The training rungs and GPT-5.5's reference runs are measured without it.
-- **[proposed, phase 2]** Tools: `search_report` (per-filing retrieval, one chunk per table) + a sandboxed `python` tool.
+- **[locked, D49]** Tools: `search_report` (per-filing hybrid search with context lines, top 50 reranked by Qwen3-Reranker-4B; a fine-tuned 0.6B missed D50's bar, 0.69 vs 0.76) + `read_page` + a sandboxed `python` tool + an `answer` tool for the fixed final form, with pre-answer checks and a turn counter (D51, harness v0, cap 12 turns until tuned). The same search for every model, GPT-5.5 included.
 - **[proposed, phase 3]** Framework: Inspect AI (it handles multi-turn tool loops natively).
 - **[proposed, phase 3]** An optional no-tools row for both models, to show what the tools contribute.
 
