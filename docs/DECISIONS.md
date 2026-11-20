@@ -560,6 +560,8 @@ The two-week time box stays as the plan, not as a reason to drop them.
 
 ## D49 — Search tool: hybrid search with context lines, then Qwen3-Reranker-4B; closes Q10, applies D39 (2026-11-20)
 
+**Amended 2026-11-20 (D52):** step 2 is now Qwen3-Reranker-4B with the D52 LoRA (dev hit@10 0.84 vs 0.76 untuned).
+
 **Chose:** `search_report` searches one filing. Step 1 is hybrid search over each page's text (Docling parse, vision text from D47, section heading) with its Haiku-written context line (D39) in front: BM25 with light Hebrew prefix stripping and BGE-M3 dense vectors, merged by reciprocal rank fusion (c = 60), top 50. Step 2: Qwen3-Reranker-4B (open, Apache-2.0) rescores those 50 and the model gets the top k. Whole pages are cut at ~1,800 tokens before reranking; a chunked variant (pages split at ~1,800 characters, each chunk headed by its context line, page = best chunk) is still running and replaces whole pages only if it scores higher on dev.
 
 **Test, 45 answerable dev questions, 87 gold pages (hit@1 / hit@5 / hit@10):**
@@ -570,6 +572,7 @@ The two-week time box stays as the plan, not as a reason to drop them.
 | BM25 + context line | 0.15 | 0.38 | 0.59 |
 | BGE-M3 | 0.07 | 0.25 | 0.38 |
 | BGE-M3 + context line | 0.18 | 0.47 | 0.58 |
+| Dicta neodictabert-bilingual-embed + context line | 0.01 | 0.01 | 0.01 |
 | Hybrid + context line (step 1) | 0.16 | 0.51 | 0.61 |
 | + bge-reranker-v2-m3 | 0.13 | 0.43 | 0.62 |
 | **+ Qwen3-Reranker-4B (chosen)** | 0.20 | 0.59 | **0.76** |
@@ -579,7 +582,7 @@ Gains over step 1, paired bootstrap 95% CI: Qwen hit@10 +0.15 [+0.03, +0.27], hi
 
 **Why:** the context line lifts dense search (hit@10 0.38 → 0.58) but not BM25, because within one filing every page shares the company and period. The reranker reads question and page together, which the first step cannot. Qwen is open and local, so every model gets the same search at no API cost.
 
-**Rejected:** bge-reranker-v2-m3 (no gain); Claude Haiku as the reranker, though it scored best: to rank, it reads the pages and finds the figures, which is part of the job paper 1 measures in the small model, and every search in every RL rollout would be a paid call. It is reported only as the ceiling. A vector database (5K pages fit in a 10 MB array).
+**Rejected:** bge-reranker-v2-m3 (no gain); Claude Haiku as the reranker, though it scored best: to rank, it reads the pages and finds the figures, which is part of the job paper 1 measures in the small model, and every search in every RL rollout would be a paid call. It is reported only as the ceiling. A vector database (5K pages fit in a 10 MB array). Dicta's Hebrew embedder `dicta-il/neodictabert-bilingual-embed` (checked 2026-11-20, CPU fp32, since a Kaggle T4 gave all-NaN vectors): hit@10 0.01, and in hybrid 0.14 vs 0.61 for BGE-M3 (−0.47, 95% CI −0.59 to −0.35). Fresh and saved vectors agree, so it is not misaligned; even a query copied from a page's first 300 characters matched its own page in only 1 of 3 tries, so it fails on long financial pages.
 
 **Caveats:** the bootstrap resamples questions, not filings (EVAL_PROTOCOL asks for filings on the final eval). The Haiku number came from Claude Code subagents on the subscription, not a bare API call; the API path is in `llm_rerank.py`. Qwen3-Reranker-4B takes ~54 s a question on a T4 (2,420 s for 45), too slow for RL rollouts as is (D50).
 
@@ -620,5 +623,9 @@ Gains over step 1, paired bootstrap 95% CI: Qwen hit@10 +0.15 [+0.03, +0.27], hi
 **Why:** the 0.6B run (D50) trained on single-value questions with keyword-search negatives, while real questions need two pages; matching the query distribution (Promptagator, arXiv 2209.11755; InPars-v2, arXiv 2301.01820) and negatives from the deployed first stage (LCE, arXiv 2101.08751) are the measured big levers. Loss and LoRA settings matter less. Removing negatives that print the answer prevents training the model to push correct pages down.
 
 **Caveat:** 45 dev questions cannot show a gain under about 10 points (Cohere vs 4B: 0.00, CI ±0.10), so a small real gain may read as a tie.
+
+**Progress 2026-11-20:** BGE-M3 vectors for the 7,312 pages on Kaggle; the hybrid+ctx top 50 holds 94.4% of positives (72.0% in the top 10), the ceiling for any reranker trained on them. The untuned 4B scored all 137,134 question-page pairs on one Modal H100 (vLLM 0.34, 47 min; the first try ran out of memory and was rerun with half the card left for activations). Hard negatives are kept per positive (3,398 groups, mean 14.1, 134 groups under 7, 12 with none): filtering against the weaker of a question's two positives, as first written, dropped 10,444 candidates and left too few; 9,507 pool pages were dropped for printing a gold value. Untuned baseline on the 504 held-out questions (759 gold pages): hit@10 hybrid+ctx 0.682, untuned 4B 0.756, the same as its dev score. The three LoRA runs (25/50/100%) use r 16, alpha 32, lr 1e-4, 1 epoch, 1 positive + 7 negatives, 4 groups per step, pages cut to 2,048 tokens, and are scored on the held-out top 50 at LoRA scale 1.0 and 0.5 (`runs/modal_jobs/train_4b.py`). No W&B run yet: configs, commit SHA and loss logs are saved with each run until W&B is set up.
+
+**Result 2026-11-20: the bar is cleared; the LoRA 4B replaces the untuned 4B in the search (D49).** Held-out reports (504 questions, 759 gold pages), hit@10: untuned 0.758 (same code path; 0.756 under vLLM), 25% 0.818, 50% 0.821, 100% 0.850 at LoRA scale 1.0; scale 0.5 was lower in every run (0.788 / 0.791 / 0.805), so no blend. 100% vs untuned +0.092 (95% CI +0.070 to +0.115). Gains still rise with data (25% to 100%: +0.03), so more questions would likely help. Chosen on held-out: 100%, scale 1.0. **Dev, scored once (45 questions, 87 gold pages):** hit@1 / hit@5 / hit@10 = 0.29 / 0.72 / 0.84, against 0.20 / 0.59 / 0.76 untuned; hit@10 +0.08 (95% CI +0.02 to +0.15), hit@5 +0.14 (+0.06 to +0.22). Against Cohere Rerank 4.0 pro (0.76): +0.08 (0.00 to +0.17). Runs: Modal `slim-train-4b` (run tag `20261120-1412-2568b7b`, adapters on the `slim-rerank-runs` volume), dev via `runs/modal_jobs/eval_4b.py`; rankings in `data/processed/search_test/rerank/qwen3-reranker-4b-lora.json`. Training time on one H100: 27 / 54 / 106 min; scoring the held-out set with plain transformers took longer than training (about 30 min per pass), so later scoring should use vLLM. **Cost:** Modal metered $31.65 for the day (scoring, three runs, dev), $1.63 over the $30 free credit, so the card was charged; the spend limit in the plan was not in place. No W&B run yet (configs, commit SHA, loss logs saved with each run).
 
 **Frontier:** reasoning rerankers that think before scoring (Rank1, arXiv 2502.18418; ReasonRank, arXiv 2508.07050) lead on reasoning-heavy benchmarks but are too slow for RL search; possible later as a one-off upper bound.

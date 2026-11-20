@@ -58,7 +58,7 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 | 0 | **Setup:** repo, tooling, eval rules | Sep 2026 (done) |
 | 1 | **Data:** MAGNA filings → tables → QA with computed answers; thin end-to-end slice (15 filings, 60 dev Qs) first (D21) | Oct 2026 (done 15 Oct) |
 | 1b | **Scale and freeze:** grow the dev set, write and freeze the test set and the faithfulness set ~Jan 15 (D21, D36) | Dec 2026–Jan 2027 |
-| 2 | **Tools:** sandboxed Python + per-filing search (hybrid search plus an open reranker, D49–D50); pre-answer checks and a turn counter; harness tuned with failure tags, then frozen before SFT (D24) | Oct–Dec 2026 |
+| 2 | **Tools:** sandboxed Python + per-filing search (hybrid search plus an open reranker fine-tuned on 2024 reports, D49–D52); pre-answer checks and a turn counter; harness tuned with failure tags, then frozen before SFT (D24) | Oct–Dec 2026 |
 | 3 | **Baseline:** the candidate base models (D14) through the same frozen harness and turn budget, thinking-budget sweep, pass^k; GPT-5.5 as a reference, one run per question (D38); gap check on the slice in Nov | Nov 2026, Jan 2027 |
 | 3b | **Playbook study (paper 2):** arms A0–A3 on the untrained pick and the frozen harness; the playbook evolves on the D24.1 practice pool, gated on a held-out slice of it, with dev for development; arms frozen before the final eval (D40) | Feb–Mar 2027 |
 | 4 | **Continued pretraining:** Phoenix's public reports plus general Hebrew; faithfulness compared on seen vs unseen Phoenix reports (D26, D33) | Jan 2027 |
