@@ -13,7 +13,7 @@ $/1K tasks = GPU $/hr × 1000 / (tasks per hour at the latency SLO)
 - SLO: _TBD in phase 7_.
 - Include the cost of the retrieval and sandbox compute.
 
-## API (GPT-5.5)
+## API (the frontier model, D53; GPT-5.5 prices until the pick)
 
 ```
 $/1K tasks = 1000 × mean over tasks of Σ over turns
@@ -43,13 +43,13 @@ $/1K tasks = 1000 × mean over tasks of Σ over turns
 | One RL run, Qwen3-4B + LoRA, 1×H100 | $30–60 | rough, not benchmarked |
 | Full plan (both models + scaling runs) | $500–800 | rough |
 | Lifecycle rungs added by D17 (continued pretraining, teacher data, extra SFT, serving load tests) | $110–240 | rough |
-| GPT-5.5 reference (D38): dev slice, one prompt check, test once, faithfulness set once; ~1,100 runs on Flex at ~$0.09 each (~8 turns, ~36K input 80% cached, ~4K output per run) | ~$90 (range $50–170) | rough; re-measure tokens on the slice. The old $150–250 line covers it. The previous competitor plan (~5,800 runs) was ~$500 Flex / $1,000 list, plus ~$200 for the full-filing row |
+| Frontier reference (D38, D53; estimate at GPT-5.5 prices): dev slice, one prompt check, test once, faithfulness set once; ~1,100 runs on Flex at ~$0.09 each (~8 turns, ~36K input 80% cached, ~4K output per run) | ~$90 (range $50–170) | rough; re-measure tokens on the slice. The old $150–250 line covers it. The previous competitor plan (~5,800 runs) was ~$500 Flex / $1,000 list, plus ~$200 for the full-filing row |
 | Context lines (D39): Claude Haiku 5.5, one per page for 5,116 pages, Batch API, once, cached | ~$0.5–1 | rough, ~2K input tokens a page; a one-off, not in $/1K |
 | Search reranker (D49): Qwen3-Reranker-4B on a free Kaggle T4 | $0; ~54 s per question over 50 pages (2,420 s for 45 dev questions) | measured 2026-11-20; too slow for RL rollouts as is, see D50 |
 | Reranker fine-tune (D50): 1,003 questions written by Claude Haiku subagents, then LoRA on Qwen3-Reranker-0.6B, 3 folds + a full model, free Kaggle T4 | $0; 7.4 T4-hours; 7.5 s per question at search time | measured 2026-11-20; missed the bar (0.69 vs 0.76 hit@10) |
 | Cohere rerank check (D50 note): 3 models x 45 questions, trial key | $0 | measured 2026-11-20; a reference only, not in the harness |
 | Ingestion vision (D47): Claude Sonnet 5.5 with zoom crops on 307 chart and image-only pages, once, cached | ~$12 at API prices; $0 marginal (run on a Claude subscription) | rough, from subagent token counts (~14K tokens a page); a one-off, not in $/1K |
-| Paper 2 playbook study (D40): GPT-5.5 writing from the small model's traces, A3's GPT-5.5 runs on the practice pool, and the small model's runs each round | _TBD_ | not estimated: rounds and pool size not set |
+| Paper 2 playbook study (D40): the frontier model writing from the small model's traces, A3's frontier-model runs on the practice pool, and the small model's runs each round | _TBD_ | not estimated: rounds and pool size not set |
 
 Replace every estimate with the measured value and its W&B run.
 

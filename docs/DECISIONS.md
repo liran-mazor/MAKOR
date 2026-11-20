@@ -633,3 +633,12 @@ Gains over step 1, paired bootstrap 95% CI: Qwen hit@10 +0.15 [+0.03, +0.27], hi
 **Data scaling and ceiling (2026-11-20, held-out):** paired steps 25→50% +0.003 (95% CI −0.012 to +0.017), 50→100% +0.029 (+0.016 to +0.043). A log-linear fit gives +1.6 points per doubling of training questions (slope 95% CI +0.7 to +2.5); projected hit@10 at 2× the data 0.86 (0.83 to 0.89), one run per point, so a projection, not a result. The reranker can only reorder what search returns: the gold page is in the hybrid top 50 for 95.5% of held-out gold pages (94.1 to 96.9%), top 100 98.8% (98.0 to 99.5%), top 200 99.9%. So reranking top 100 would lift the ceiling about 3 points at twice the scoring cost; not tested yet. A Cohere Rerank 4.0 pro run on the same held-out questions is in progress, as a reference point.
 
 **Frontier:** reasoning rerankers that think before scoring (Rank1, arXiv 2502.18418; ReasonRank, arXiv 2508.07050) lead on reasoning-heavy benchmarks but are too slow for RL search; possible later as a one-off upper bound.
+
+## D53 — The frontier reference is picked at the final eval, not now; amends D38 (2026-11-20)
+
+**Chose:** the docs say "the frontier model" instead of GPT-5.5. In ~Feb 2027, when Phase 3b starts, the strongest frontier model on public leaderboards is picked and runs D38's plan once through the frozen harness. GPT-5.5 stays the stand-in for dev checks until then (prompt check, gold-label check, token counts).
+- **Cutoff check:** prefer a model whose knowledge cutoff is before the test filings (published after Aug 2026), and report the cutoff either way; D38's clean H2 contrast depends on it.
+- **Paper 2:** its playbook writer is needed when Phase 3b starts (Feb 2027), so the pick happens then, and the same model is the reference in both papers.
+- **Cost:** COST_MODEL keeps GPT-5.5 prices as the estimate until the pick.
+
+**Why:** the papers come out ~Apr–May 2027; a reference picked in Nov 2026 would be a generation old by then, and reviewers would call it weak. Nothing is lost by waiting, because the reference runs the test and faithfulness sets once, at the end.

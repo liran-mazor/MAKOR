@@ -10,7 +10,7 @@ This is a public portfolio repo. Every result must survive a skeptical senior re
 - **Never commit** raw filings, processed data, checkpoints, weights, or `.env`. See `.gitignore`.
 - **The held-out eval set is frozen.** Never train on it, tune prompts against it, or peek at failures to fix them. Use the dev split for that. Protocol: `docs/EVAL_PROTOCOL.md`.
 - **No number without an error bar and a run ID.** Every reported metric carries a CI (paired bootstrap vs baseline) and a W&B run link.
-- **GPT-5.5 is a reference, not a competitor (D38).** It runs through the same frozen harness, tool and context as every model, with one logged prompt check on dev and no tuning race.
+- **The frontier model is a reference, not a competitor (D38, D53).** It is the strongest frontier model at the final eval, picked ~Feb 2027; GPT-5.5 stands in for dev checks until then. It runs through the same frozen harness, tool and context as every model, with one logged prompt check on dev and no tuning race.
 - **The sandbox is a security boundary.** Model-generated code never runs outside it. Add a test for every new escape path.
 
 ## Layout
