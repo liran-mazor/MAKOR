@@ -11,7 +11,8 @@ from pathlib import Path
 
 import modal
 
-ROOT = Path(__file__).resolve().parents[2]
+_HERE = Path(__file__).resolve()  # runs/modal_jobs/ locally, /root/ in the container
+ROOT = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/root")
 PROC = ROOT / "data" / "processed"
 MODEL = "Qwen/Qwen3.5-4B"
 CFG = {"k": 2, "workers": 24, "max_tokens": 4096, "gpu_mem": 0.5, "max_len": 32768}
