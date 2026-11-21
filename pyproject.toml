@@ -21,6 +21,10 @@ search = [
     "sentence-transformers>=6.3.0",
     "transformers>=5.23.0",
 ]
+track = [
+    "huggingface-hub>=2.4.0",
+    "wandb>=0.31.2",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]
