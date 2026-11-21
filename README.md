@@ -41,14 +41,14 @@ Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via A
 | Harness, retrieval, pre-answer checks | the fixed setup | setup line | setup line | details |
 | Quantization, cost per 1K tasks | serving cost | | | one table |
 | Thinking-budget sweep, pass^k | think longer; how often always right | | | appendix |
-| Scaling curves, 2 base models | Qwen3-4B vs DictaLM | model pick only | | appendix or blog |
+| Scaling curves, 2 base models | the two strongest candidates | model pick only | | appendix or blog |
 | Reward hacks log | the ways the model cheated | | | appendix or blog |
 
 Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work: [`docs/RELATED_WORK.md`](docs/RELATED_WORK.md).
 
 ## Models and names
 
-- Candidates: Qwen3 (0.6B–8B), Qwen3.5-4B and DictaLM-3.0-1.7B; the pick rule is D14.
+- Candidates: Qwen3 (0.6B–8B), Qwen3.5-4B and DictaLM-3.0-1.7B; the pick rule is D14. DictaLM scored 0 of 60 on dev and is out (D54).
 - Benchmark: **MAKOR** (מקור, "source"). Released models: `MAKOR-<size>-<stage>`, e.g. `MAKOR-4B-SFT` (D34).
 
 ## Roadmap (target: results by ~10 Apr 2027, paper 1 submitted ~25 Apr, paper 2 a few days after paper 1 is on arXiv; dates are estimates, exit criteria are fixed — D13, D29, D40)
