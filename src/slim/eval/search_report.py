@@ -38,14 +38,19 @@ SUF = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
 
 class Search:
-    def __init__(self, reranker: str | None = RERANK_4B, adapter: str | None = None):
+    def __init__(
+        self,
+        reranker: str | None = RERANK_4B,
+        adapter: str | None = None,
+        rerank_url: str | None = None,  # a vLLM server with the (merged) reranker; local if None
+    ):
         self.pages = load_pages(True)
         self.text = {pid: t for v in self.pages.values() for pid, t in v}
         d = PROC / "search_test" / "bgem3"
         self.vec_ids = json.loads((d / "ids.json").read_text())
         self.vecs = np.load(d / "pages_ctx.npy").astype(np.float32)
-        self.reranker, self.adapter = reranker, adapter
-        self._bm25, self._emb, self._rr = {}, None, None
+        self.reranker, self.adapter, self.rerank_url = reranker, adapter, rerank_url
+        self._bm25, self._emb, self._rr, self._cuts = {}, None, None, {}
 
     # --- first stage ------------------------------------------------------------------------
 
@@ -93,6 +98,9 @@ class Search:
 
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         tok = AutoTokenizer.from_pretrained(self.reranker, padding_side="left")
+        if self.rerank_url:  # served by vLLM; only the tokenizer is local
+            self._rr = (tok, None, None)
+            return
         m = AutoModelForSequenceClassification.from_pretrained(
             self.reranker, torch_dtype=torch.bfloat16 if dev == "cuda" else torch.float32
         )
@@ -110,14 +118,12 @@ class Search:
             self._load_reranker()
         tok, m, dev = self._rr
 
-        def cut(d: str) -> str:  # keep the suffix: trim the page, never the prompt end
-            ids = tok(d, add_special_tokens=False)["input_ids"]
-            return d if len(ids) <= MAX_LEN - 256 else tok.decode(ids[: MAX_LEN - 256])
-
         texts = [
-            f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {cut(self.text[p])}{SUF}"
+            f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {self.cut(p)}{SUF}"
             for p in pids
         ]
+        if m is None:
+            return sorted(zip(pids, self._classify(texts), strict=True), key=lambda z: -z[1])
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # less padding per batch
         texts, pids = [texts[i] for i in order], [pids[i] for i in order]
         scores: list[float] = []
@@ -132,6 +138,26 @@ class Search:
                 ).to(dev)
                 scores += m(**x).logits.float().view(-1).tolist()
         return sorted(zip(pids, scores, strict=True), key=lambda z: -z[1])
+
+    def cut(self, pid: str) -> str:  # cached; keep the suffix: trim the page, never the prompt end
+        if pid not in self._cuts:
+            if self._rr is None:
+                self._load_reranker()
+            tok, d = self._rr[0], self.text[pid]
+            ids = tok(d, add_special_tokens=False)["input_ids"]
+            self._cuts[pid] = d if len(ids) <= MAX_LEN - 256 else tok.decode(ids[: MAX_LEN - 256])
+        return self._cuts[pid]
+
+    def _classify(self, texts: list[str]) -> list[float]:
+        import urllib.request
+
+        body = json.dumps({"model": "reranker", "input": texts}).encode()
+        req = urllib.request.Request(
+            f"{self.rerank_url}/classify", body, {"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=600) as r:
+            data = json.load(r)["data"]
+        return [d["probs"][0] for d in sorted(data, key=lambda d: d["index"])]
 
     def __call__(self, filing: str, query: str, k: int = 5) -> list[tuple[str, float]]:
         cands = self.first_stage(filing, query)
