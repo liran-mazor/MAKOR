@@ -39,7 +39,7 @@ Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via A
 | Frontier model (D53) | reference | one row | writes the playbook | |
 | Playbook loop | big model writes rules for the small one | | main claim | |
 | Harness, retrieval, pre-answer checks | the fixed setup | setup line | setup line | details |
-| Quantization, cost per 1K tasks | serving cost | | | one table |
+| Quantization: accuracy, tool-call validity, faithfulness, cost per 1K tasks (BF16, FP8, 4-bit) | serving cost and what it breaks | | | one table |
 | Thinking-budget sweep, pass^k | think longer; how often always right | | | appendix |
 | Scaling curves, 2 base models | the two strongest candidates | model pick only | | appendix or blog |
 | Reward hacks log | the ways the model cheated | | | appendix or blog |
