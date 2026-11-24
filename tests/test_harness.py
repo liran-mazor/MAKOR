@@ -165,3 +165,13 @@ def test_same_amount_at_another_scale():
     assert grade(q, {"value": "40651", "unit": 'אלפי ש"ח', "pages": [2]})["correct"]
     assert not grade(q, {"value": "40.651", "unit": 'אלפי ש"ח', "pages": [2]})["correct"]
     assert not grade(Q, {"value": "0.0429", "unit": "יחס", "pages": [2]})["correct"]
+
+
+def test_percent_and_ratio_are_the_same_value():
+    q = Q | {"answer": "2.31", "unit": "יחס"}
+    assert grade(q, {"value": "230.77", "unit": "%", "pages": [2]})["correct"]
+    assert grade(q, {"value": "2.31", "unit": "%", "pages": [2]})["correct"]  # as before
+    assert not grade(q, {"value": "23.1", "unit": "%", "pages": [2]})["correct"]
+    pct = Q | {"unit": "%"}
+    assert grade(pct, {"value": "0.0429", "unit": "יחס", "pages": [2]})["correct"]
+    assert grade(pct, {"value": "4.29", "unit": "%", "pages": [2]})["correct"]

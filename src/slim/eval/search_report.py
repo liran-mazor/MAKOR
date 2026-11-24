@@ -2,12 +2,14 @@
 
 First stage, exactly as scored in `search_test` ("hybrid+ctx"): BM25 with Hebrew prefix
 stripping and BGE-M3 dense cosine over page text with its context line (each list 100 deep),
-fused by RRF (c=60), top 50. Second stage: a Qwen3 reranker (seq-cls) scores those 50 with
-the same prompt as the Kaggle runs; D50's fine-tuned 0.6B is a LoRA adapter on top of the 0.6B base.
+fused by RRF (c=60), top 20 (D67; 50 before). Second stage: a Qwen3 reranker (seq-cls) scores
+those with the same prompt as the Kaggle runs; D50's fine-tuned 0.6B is a LoRA adapter on the 0.6B.
 
-Page vectors come from the Kaggle BGE-M3 run (`data/processed/search_test/bgem3`), so only
-filings embedded there are searchable. The query embedder and reranker load lazily and need
-the `search` extra (torch); a GPU is expected for the reranker.
+Dense embedder (D67, 2026-11-24): BGE-M3 fine-tuned by D65 (run b, seed 13), the pre-declared
+pick; page vectors from that run's dev encoding (`search_test/embed_out/ft-b/dev`), the model in
+`embed_model/ft-b/model`. `Search(embed="bgem3")` gives the off-the-shelf BGE-M3 used up to
+D66's first sweep. Only filings embedded there are searchable. The query embedder and
+reranker load lazily and need the `search` extra (torch); a GPU is expected for the reranker.
 
     s = Search()                                   # 4B reranker, no adapter
     s = Search(RERANK_06B, adapter="path/adapter") # D50 fine-tune
@@ -23,8 +25,11 @@ from slim.eval.search_test import PROC, load_pages, tokens
 
 RERANK_4B = "tomaarsen/Qwen3-Reranker-4B-seq-cls"
 RERANK_06B = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
-EMBED = "BAAI/bge-m3"
-FIRST_K, DEPTH, RRF_C, MAX_LEN = 50, 100, 60, 2048  # top 50 fused; 2,048 tokens as trained (D52)
+EMBEDDERS = {  # name -> (query model, page-vector dir)
+    "ft-b": (str(PROC / "embed_model/ft-b/model"), PROC / "search_test/embed_out/ft-b/dev"),
+    "bgem3": ("BAAI/bge-m3", PROC / "search_test/bgem3"),
+}
+FIRST_K, DEPTH, RRF_C, MAX_LEN = 20, 100, 60, 2048  # top 20 fused (D67; was 50); 2,048 as trained
 TASK = (
     "Given a question about a Hebrew financial report, retrieve the report page that "
     "contains the figures needed to answer it"
@@ -43,10 +48,13 @@ class Search:
         reranker: str | None = RERANK_4B,
         adapter: str | None = None,
         rerank_url: str | None = None,  # a vLLM server with the (merged) reranker; local if None
+        embed: str = "ft-b",
+        first_k: int = FIRST_K,  # pages the reranker reads
     ):
         self.pages = load_pages(True)
         self.text = {pid: t for v in self.pages.values() for pid, t in v}
-        d = PROC / "search_test" / "bgem3"
+        self.embed_model, d = EMBEDDERS[embed]
+        self.first_k = first_k
         self.vec_ids = json.loads((d / "ids.json").read_text())
         self.vecs = np.load(d / "pages_ctx.npy").astype(np.float32)
         self.reranker, self.adapter, self.rerank_url = reranker, adapter, rerank_url
@@ -69,7 +77,7 @@ class Search:
         if self._emb is None:
             from sentence_transformers import SentenceTransformer
 
-            self._emb = SentenceTransformer(EMBED)
+            self._emb = SentenceTransformer(self.embed_model)
         return self._emb.encode([query], normalize_embeddings=True)[0].astype(np.float32)
 
     def dense(self, filing: str, qvec: np.ndarray) -> list[str]:
@@ -88,7 +96,7 @@ class Search:
         for lst in lists:
             for rank, pid in enumerate(lst):
                 s[pid] = s.get(pid, 0.0) + 1 / (RRF_C + rank + 1)
-        return sorted(s, key=s.get, reverse=True)[:FIRST_K]
+        return sorted(s, key=s.get, reverse=True)[: self.first_k]
 
     # --- reranker ---------------------------------------------------------------------------
 
@@ -111,17 +119,19 @@ class Search:
             m = PeftModel.from_pretrained(m, self.adapter).merge_and_unload()  # no LoRA overhead
         self._rr = (tok, m.to(dev).eval(), dev)
 
-    def rerank(self, query: str, pids: list[str], bs: int = 8) -> list[tuple[str, float]]:
+    def rerank(
+        self, query: str, pids: list[str], bs: int = 8, docs: dict[str, str] | None = None
+    ) -> list[tuple[str, float]]:
+        """`docs`: page texts that replace the stored ones (edited pages in the cell-edit test)."""
         import torch
 
         if self._rr is None:
             self._load_reranker()
         tok, m, dev = self._rr
+        docs = docs or {}
 
-        texts = [
-            f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {self.cut(p)}{SUF}"
-            for p in pids
-        ]
+        head = f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: "
+        texts = [f"{head}{self.cut(p, docs.get(p))}{SUF}" for p in pids]
         if m is None:
             return sorted(zip(pids, self._classify(texts), strict=True), key=lambda z: -z[1])
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # less padding per batch
@@ -139,14 +149,18 @@ class Search:
                 scores += m(**x).logits.float().view(-1).tolist()
         return sorted(zip(pids, scores, strict=True), key=lambda z: -z[1])
 
-    def cut(self, pid: str) -> str:  # cached; keep the suffix: trim the page, never the prompt end
-        if pid not in self._cuts:
-            if self._rr is None:
-                self._load_reranker()
-            tok, d = self._rr[0], self.text[pid]
-            ids = tok(d, add_special_tokens=False)["input_ids"]
-            self._cuts[pid] = d if len(ids) <= MAX_LEN - 256 else tok.decode(ids[: MAX_LEN - 256])
-        return self._cuts[pid]
+    def cut(self, pid: str, text: str | None = None) -> str:
+        """Trim the page, never the prompt end. Cached for stored pages; `text` overrides."""
+        if text is None and pid in self._cuts:
+            return self._cuts[pid]
+        if self._rr is None:
+            self._load_reranker()
+        tok, d = self._rr[0], self.text[pid] if text is None else text
+        ids = tok(d, add_special_tokens=False)["input_ids"]
+        out = d if len(ids) <= MAX_LEN - 256 else tok.decode(ids[: MAX_LEN - 256])
+        if text is None:
+            self._cuts[pid] = out
+        return out
 
     def _classify(self, texts: list[str]) -> list[float]:
         import urllib.request

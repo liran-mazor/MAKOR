@@ -1,0 +1,19 @@
+# D65 run (c): as b, negatives re-mined by run b's model (ANCE-style), trained from the base
+run: c
+base: BAAI/bge-m3
+seed: 13
+epochs: 2
+lr: 1.0e-5
+warmup: 0.1
+weight_decay: 0.01
+queries_per_step: 8        # 4 micro-batches of 2 queries
+micro_batch: 2
+negs_per_group: 7          # sampled each step from the group's first 15
+negs_pool: 15
+max_page_tokens: 2048
+max_query_tokens: 128
+temperature: 0.02          # student similarity scale (BGE-M3's own)
+kd_weight: 1.0             # 0 = contrastive only
+kd_teacher_temp: 2.0       # softens the teacher logits (it was trained on these questions)
+negatives: student_b           # teacher = teacher-hardest; student_b = hardest under run b's model
+freeze_word_embeddings: true

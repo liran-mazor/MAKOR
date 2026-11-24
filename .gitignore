@@ -7,6 +7,7 @@ __pycache__/
 # Data & artifacts (never commit raw filings or weights)
 data/raw/
 data/processed/
+data/research/
 checkpoints/
 outputs/
 wandb/

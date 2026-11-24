@@ -5,6 +5,7 @@
 # 1.0 and 0.5 (WiSE-FT blend); the 25% run also scores the untuned model through the same
 # code, so the paired comparison is like for like. Adapters go to the Modal volume.
 # Run: uvx modal run runs/modal_jobs/train_4b.py --data data/processed/train_search
+# Seed repeats (D65): add --fracs 1.0 --seed 1 (run tag gets -s1).
 import json
 import random
 import subprocess
@@ -51,7 +52,9 @@ TASK = (
     timeout=6 * 3600,
     volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol},
 )
-def train(frac: float, groups: list[dict], pages: dict, held: list[dict], tag: str) -> dict:
+def train(
+    frac: float, groups: list[dict], pages: dict, held: list[dict], tag: str, seed: int = 0
+) -> dict:
     import peft
     import torch
     import transformers
@@ -59,7 +62,7 @@ def train(frac: float, groups: list[dict], pages: dict, held: list[dict], tag: s
     from peft.helpers import rescale_adapter_scale
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-    c, t0 = CFG, time.time()
+    c, t0 = CFG | {"seed": seed}, time.time()
     rng = random.Random(c["seed"])
     torch.manual_seed(c["seed"])
     tok = AutoTokenizer.from_pretrained(REPO, padding_side="left")
@@ -182,10 +185,11 @@ def train(frac: float, groups: list[dict], pages: dict, held: list[dict], tag: s
 
 
 @app.local_entrypoint()
-def main(data: str, fracs: str = "0.25,0.5,1.0", smoke: int = 0):
+def main(data: str, fracs: str = "0.25,0.5,1.0", smoke: int = 0, seed: int = 0):
     d = Path(data)
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
     tag = f"{time.strftime('%Y%m%d-%H%M')}-{sha.stdout.strip()}" + ("-smoke" if smoke else "")
+    tag += f"-s{seed}" if seed else ""
     negs = (d.parent / "rerank_train_negs.jsonl").open(encoding="utf-8")
     groups = [json.loads(line) for line in negs]
     pages = json.loads((d / "modal" / "pages.json").read_text(encoding="utf-8"))
@@ -201,7 +205,8 @@ def main(data: str, fracs: str = "0.25,0.5,1.0", smoke: int = 0):
     fr = [float(f) for f in fracs.split(",")]
     out_dir = d / "runs" / tag
     out_dir.mkdir(parents=True, exist_ok=True)
-    for f, res in zip(fr, train.starmap([(f, groups, pages, held, tag) for f in fr]), strict=True):
+    args = [(f, groups, pages, held, tag, seed) for f in fr]
+    for f, res in zip(fr, train.starmap(args), strict=True):
         for name, r in res["ranked"].items():
             (out_dir / f"frac{f}-{name}.json").write_text(json.dumps(r), encoding="utf-8")
         (out_dir / f"frac{f}-meta.json").write_text(json.dumps(res["meta"], indent=1))

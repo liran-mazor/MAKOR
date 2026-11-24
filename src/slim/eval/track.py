@@ -2,7 +2,7 @@
 
 One W&B project per part of SLiM, so parts never share a table:
   slim-harness  one run per (records file, variant, sample): totals + a per-question table
-  slim-search   one run per reranker scored on dev (hit@k)
+  slim-search   one run per reranker scored on dev (hit@k), one per first-stage embedder (D63)
   slim-rerank   one run per reranker training run (config + loss curve)
 Backfill is idempotent: a run ID is derived from its source, and an existing run is skipped.
 
@@ -127,6 +127,70 @@ def search(api, wandb) -> None:
         print("search", f.stem)
 
 
+def first_stage(api, wandb) -> None:
+    """embed_compare results: one run per embedder, recall@k on dev and held-out (D63)."""
+    f = PROC / "search_test" / "embed_results.json"
+    if not f.exists():
+        return
+    for name, r in json.loads(f.read_text("utf-8")).items():
+        rid = run_id("first-stage", name)
+        if exists(api, "slim-search", rid):
+            continue
+        run = wandb.init(
+            entity=ENTITY, project="slim-search", id=rid, name=f"first-stage/{name}",
+            group="first-stage", job_type="eval", tags=["D63"],
+            config={"embedder": name, "variant": "+ctx"} | r.get("stats", {}),
+        )  # fmt: skip
+        summ = {"sec_per_page": r.get("sec_per_page")}
+        for split in ("dev", "held"):
+            for mode, m in r[split].items():
+                summ |= {f"{split}/{mode}/{k}": v for k, v in m.items()}
+        run.summary.update(summ)
+        run.finish()
+        print("first-stage", name)
+
+
+def dev_sweep(api, wandb) -> None:
+    """embed_compare dev_sweep: hit@k and recall@k, k = 5..50, per dev embedder (D65 extension)."""
+    f = PROC / "search_test" / "dev_sweep.json"
+    if not f.exists():
+        return
+    for name, r in json.loads(f.read_text("utf-8")).items():
+        rid = run_id("dev-sweep", name)
+        if exists(api, "slim-search", rid):
+            continue
+        run = wandb.init(
+            entity=ENTITY, project="slim-search", id=rid, name=f"dev-sweep/{name}",
+            group="dev-sweep", job_type="eval", tags=["D65"], config={"embedder": name},
+        )  # fmt: skip
+        run.summary.update({f"dev/{mode}/{k}": v for mode, m in r.items() for k, v in m.items()})
+        run.finish()
+        print("dev-sweep", name)
+
+
+def stage2(api, wandb) -> None:
+    """stage2 results: the LoRA 4B reranker on each embedder's top 20 vs today's top 50 (D65)."""
+    # results.json: one embedder's lists; grid/results-<reranker>.json: the 2x2
+    for f in sorted((PROC / "stage2").glob("*/results*.json")):
+        rer = f.stem.removeprefix("results").lstrip("-")
+        exp = f.parent.name + (f"/{rer}" if rer else "")
+        cfg = {"embedder": f.parent.name} | ({"reranker": rer} if rer else {})
+        for name, r in json.loads(f.read_text("utf-8")).items():
+            rid = run_id("stage2", exp, name)
+            if exists(api, "slim-search", rid):
+                continue
+            run = wandb.init(
+                entity=ENTITY, project="slim-search", id=rid, name=f"stage2/{exp}/{name}",
+                group="stage2", job_type="eval", tags=["D65"],
+                config=cfg | {"list": name},
+            )  # fmt: skip
+            ba = ("before", "after")
+            summ = {f"held/{w}/{k}": v for w in ba for k, v in r[w].items()}
+            run.summary.update(summ | {k: v for k, v in r.items() if k not in ba})
+            run.finish()
+            print("stage2", f.parent.name, name)
+
+
 def rerank_train(api, wandb, meta_dir: Path) -> None:
     for f in sorted(meta_dir.glob("*.json")):
         m = json.loads(f.read_text("utf-8"))
@@ -171,6 +235,9 @@ def main() -> None:
     api = wandb.Api()
     harness(api, wandb)
     search(api, wandb)
+    first_stage(api, wandb)
+    dev_sweep(api, wandb)
+    stage2(api, wandb)
     if a.meta:
         rerank_train(api, wandb, a.meta)
     if not a.no_hf:

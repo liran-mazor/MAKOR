@@ -4,6 +4,7 @@
 # ({qid, question, cands: [[page_id, text], ...]}). Output: qid -> [[page_id, score]].
 # Run: uvx modal run runs/modal_jobs/eval_4b.py --cands DIR/cands.jsonl --adapter RUN/frac1.0
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import modal
@@ -28,7 +29,9 @@ def score(qs: list[dict], adapter: str, scale: float) -> dict:
     tok = AutoTokenizer.from_pretrained(REPO, padding_side="left")
     m = AutoModelForSequenceClassification.from_pretrained(REPO, torch_dtype=torch.bfloat16)
     m.config.pad_token_id = tok.pad_token_id
-    m = PeftModel.from_pretrained(m.cuda(), f"/runs/{adapter}/adapter").eval()
+    # adapter "" = the untuned reranker (scale 0 is not that: the adapter also retrains the head)
+    m = PeftModel.from_pretrained(m.cuda(), f"/runs/{adapter}/adapter") if adapter else m.cuda()
+    m = m.eval()
     keep = CFG["max_len"] - 256
 
     def text(q, d):
@@ -37,8 +40,10 @@ def score(qs: list[dict], adapter: str, scale: float) -> dict:
         return f"{PRE}<Instruct>: {TASK}\n<Query>: {q}\n<Document>: {d}{SUF}"
 
     out = {}
-    with torch.no_grad(), rescale_adapter_scale(m, scale):
-        for q in qs:
+    with torch.no_grad(), rescale_adapter_scale(m, scale) if adapter else nullcontext():
+        for n, q in enumerate(qs):
+            if n % 50 == 0:
+                print(f"question {n}/{len(qs)}", flush=True)
             s = []
             for i in range(0, len(q["cands"]), 16):
                 part = [text(q["question"], d) for _, d in q["cands"][i : i + 16]]
