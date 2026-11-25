@@ -4,6 +4,7 @@
 # (runs/runpod/harness.sh). Variants: "base" (frozen harness), "abstain" (round 1's "three empty
 # searches" rule), "top10" (10 search results, not 5), "split" (top10 plus a rule to search for
 # each number separately), the thinking budgets (think0, b512, b2048) and "celledit" (D60).
+import faulthandler
 import json
 import subprocess
 import time
@@ -19,6 +20,7 @@ MODELS = {  # policy model -> its vLLM flags (D54)
     "qwen3-8b": ["Qwen/Qwen3-8B", *QWEN3],
 }  # fmt: skip
 CFG = {"k": 1, "workers": 24, "max_tokens": 4096, "gpu_mem": 0.55, "rr_mem": 0.3, "max_len": 65536}
+HANG_S = 1200  # no record for 20 min: print every thread's stack and exit (a hang, 2026-11-25)
 RULE = (
     " The\n  report covers only its own period and the comparison periods it prints. If three"
     " searches\n  with different words find nothing relevant, answer not_in_report=true; don't"
@@ -64,7 +66,7 @@ def ctx_labels(proc: Path, out: Path) -> None:
 
 
 def merge_reranker(base: str, adapter: str, out: Path) -> None:
-    """Fold the LoRA into the 4B reranker once, on CPU, so vLLM can serve it as a plain model."""
+    """Fold the LoRA into the reranker once, on CPU, so vLLM can serve it as a plain model."""
     import torch
     from peft import PeftModel
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
@@ -113,9 +115,11 @@ def job(
     from slim.eval.search_test import load_pages
 
     c = CFG | {"k": k}
+    cfg = json.loads((adapter_dir / "adapter" / "adapter_config.json").read_text())
+    base = cfg.get("base_model_name_or_path") or RERANK_4B  # the 4B (D52) or the 0.6B (D70)
     merged = adapter_dir / "merged"
     if not (merged / "config.json").exists():
-        merge_reranker(RERANK_4B, str(adapter_dir / "adapter"), merged)
+        merge_reranker(base, str(adapter_dir / "adapter"), merged)
         commit()
     mem = "--gpu-memory-utilization"
     rr = serve([str(merged), "--served-model-name", "reranker", "--runner", "pooling",
@@ -126,7 +130,7 @@ def job(
                  *(["--reasoning-config", REASONING] if model == "qwen" else [])],
                 POLICY_PORT)  # fmt: skip
     emb, first_k = SEARCHES[search_setup]
-    search = Search(RERANK_4B, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
+    search = Search(base, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
                     first_k=first_k)  # fmt: skip
     for pid in search.text:  # cut every page once, before threads share the tokenizer
         search.cut(pid)
@@ -195,9 +199,11 @@ def job(
                 with wl:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
                     f.flush()
+                    faulthandler.dump_traceback_later(HANG_S, exit=True)  # re-armed per record
                 return r
 
             t0 = time.time()
+            faulthandler.dump_traceback_later(HANG_S, exit=True)
             with ThreadPoolExecutor(c["workers"]) as ex:
                 got = [r for r in ex.map(one, items) if r]
             f.close()
@@ -207,6 +213,7 @@ def job(
             avg = sum(spent) / max(len(spent), 1)
             print(f"{var} s{s}: {ok}/{len(got)} correct, {time.time() - t0:.0f}s, "
                   f"search {avg:.1f}s avg", flush=True)  # fmt: skip
+    faulthandler.cancel_dump_traceback_later()
     srv.terminate()
     rr.terminate()
     return recs

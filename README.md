@@ -1,6 +1,6 @@
-# SLiM
+# MAKOR
 
-**S**mall **Li**ran **M**azor — a study of whether small Hebrew financial-report agents actually read what they cite.
+**MAKOR** (מקור, Hebrew for "source") — a study of whether small Hebrew financial-report agents actually read what they cite.
 
 A small model reads TASE company filings (MAGNA), finds the relevant table rows, calls a sandboxed Python tool for the math, and answers in Hebrew with a page/row citation.
 
@@ -49,7 +49,7 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 ## Models and names
 
 - Candidates: Qwen3 (0.6B–8B), Qwen3.5-4B and DictaLM-3.0-1.7B; the pick rule is D14. DictaLM scored 0 of 60 on dev and is out (D54).
-- Benchmark: **MAKOR** (מקור, "source"). Released models: `MAKOR-<size>-<stage>`, e.g. `MAKOR-4B-SFT` (D34).
+- Benchmark: **MAKOR** (מקור, "source"). Released models: the agent `MAKOR-<size>-<stage>`, e.g. `MAKOR-4B-SFT`; the search stack **MAKOR-Embed** (fine-tuned BGE-M3) and **MAKOR-Rerank** (fine-tuned 0.6B reranker) (D34).
 
 ## Roadmap (target: results by ~10 Apr 2027, paper 1 submitted ~25 Apr, paper 2 a few days after paper 1 is on arXiv; dates are estimates, exit criteria are fixed — D13, D29, D40)
 

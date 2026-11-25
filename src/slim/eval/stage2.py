@@ -132,6 +132,126 @@ def grid_report(reranker: str) -> None:
     path.write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 
+def grid_from_ranked(tag: str) -> None:
+    """0.6B reranker check (runs/runpod/rerank_06b.sh): rankings -> scores files -> 2x2 report,
+    then each trained-embedder top 20 reranked vs that embedder alone (no reranker)."""
+    runs = TRAIN / "runs"
+    files = {f"06b.s{s}": runs / f"{tag}-s{s}" / "frac1.0-scale1.0.json" for s in (0, 1, 2)}
+    files["06b-base"] = runs / f"{tag}-s0" / "frac1.0-base.json"
+    for name, f in files.items():
+        ranked = json.loads(f.read_text(encoding="utf-8"))  # pointwise: score = -position
+        sc = {qid: [[p, -i] for i, p in enumerate(v)] for qid, v in ranked.items()}
+        (DIR / "grid" / f"scores-{name}.json").write_text(json.dumps(sc), encoding="utf-8")
+        grid_report(name)
+    qs, lists = _grid_lists()
+    for run in GRID_RUNS:
+        alone = _lists(run)[1][f"{run}-alone20"]
+        for name in files:
+            raw = json.loads((DIR / "grid" / f"scores-{name}.json").read_text())
+            s = {q: dict(v) for q, v in raw.items()}
+            r = {q: sorted(lst, key=lambda p: -s[q][p]) for q, lst in lists[f"{run}@20"].items()}
+            d, ci = bootstrap(alone, r, qs, 10)
+            print(f"{run}@20 + {name} vs {run} alone: r@10 {recall(r, qs)['r@10']} "
+                  f"vs {recall(alone, qs)['r@10']}, d {d}, CI {ci}")  # fmt: skip
+
+
+REF_06B = "20261125-1255-de44580-06b"  # the 0.6B on D52 groups only (grid_from_ranked)
+
+
+def arms_report(tag: str) -> None:
+    """D65 step 9 (runs/runpod/rerank_arms.sh): targeted vs random new training questions.
+    Primary: held-out recall@10 on the ft-b top 20, hits averaged over the 3 seeds of each arm
+    per question, targeted - random with a paired bootstrap over questions."""
+    import numpy as np
+
+    runs = TRAIN / "runs"
+    qs, lists = _grid_lists()
+    arms = {a: [runs / f"{tag}-{a}-s{s}" for s in (0, 1, 2)] for a in ("targeted", "random")}
+    arms["d52-only"] = [runs / f"{REF_06B}-s{s}" for s in (0, 1, 2)]
+    ranks = {
+        a: [json.loads((d / "frac1.0-scale1.0.json").read_text(encoding="utf-8")) for d in ds]
+        for a, ds in arms.items()
+    }
+
+    def hits(arm: str, cell: str, sub: list[dict]) -> np.ndarray:
+        out = []
+        for r in ranks[arm]:  # each ranking orders the whole union; keep this cell's pages
+            pos = {q: {p: i for i, p in enumerate(v)} for q, v in r.items()}
+            top = {q["id"]: sorted(lists[cell][q["id"]], key=lambda p: pos[q["id"]][p])[:10]
+                   for q in sub}  # fmt: skip
+            out.append([sum(g in top[q["id"]] for g in q["gold"]) for q in sub])
+        return np.mean(out, axis=0)
+
+    def compare(a: str, b: str, cell: str, sub: list[dict]) -> str:
+        ha, hb, ng = hits(a, cell, sub), hits(b, cell, sub), np.array([len(q["gold"]) for q in sub])
+        idx = np.random.default_rng(0).integers(0, len(sub), (10000, len(sub)))
+        d = (ha[idx].sum(1) - hb[idx].sum(1)) / ng[idx].sum(1)
+        lo, hi = np.percentile(d, [2.5, 97.5])
+        res[f"{cell}/{a}-{b}" + ("/two-page" if len(sub) < len(qs) else "")] = {
+            a: ha.sum() / ng.sum(), b: hb.sum() / ng.sum(), "d": (ha.sum() - hb.sum()) / ng.sum(),
+            "ci95": [lo, hi]}  # fmt: skip
+        return (f"{a} {ha.sum() / ng.sum():.3f} vs {b} {hb.sum() / ng.sum():.3f}: "
+                f"d {(ha.sum() - hb.sum()) / ng.sum():+.3f}, CI {lo:+.3f} - {hi:+.3f}")  # fmt: skip
+
+    res: dict[str, dict] = {}
+    two = [q for q in qs if len(q["gold"]) == 2]
+    print("PRIMARY ft-b@20:", compare("targeted", "random", "ft-b@20", qs))
+    print("two-page ft-b@20:", compare("targeted", "random", "ft-b@20", two))
+    for a in ("targeted", "random"):
+        print("vs reference ft-b@20:", compare(a, "d52-only", "ft-b@20", qs))
+    for cell in ("ft-b@50", "base@20", "base@50", "ft-b.14@20", "ft-b.15@20"):
+        print(f"{cell}:", compare("targeted", "random", cell, qs))
+    (DIR / "arms").mkdir(exist_ok=True)
+    (DIR / "arms" / f"{tag}.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+
+
+def curve_report() -> None:
+    """D65 step 10 (runs/runpod/embed_curve.sh): run b trained on 25/50/100% of the questions.
+    Primary: held-out recall@20 of the embedder alone, hits averaged over seeds 13/14/15 per
+    question, 100% - 50% with a paired bootstrap over questions."""
+    import numpy as np
+
+    qs = held_questions()
+    eo = PROC / "search_test" / "embed_out"
+    corpus = corpus_pages(TRAIN / "kaggle" / "corpus.jsonl")
+    bm25 = bm25_rank(corpus, qs, 100)
+    fr = {f: [f"ft-b{s}{x}" for x in ("", ".14", ".15")] for f, s in
+          (("25%", "-f25"), ("50%", "-f50"), ("100%", ""))}  # fmt: skip
+    alone = {f: [dense(*vectors(eo / r / "held", qs), qs) for r in rs] for f, rs in fr.items()}
+    hyb = {f: [rrf(bm25, r, k=100) for r in rr] for f, rr in alone.items()}
+
+    def hits(rs: list[dict], k: int, sub: list[dict]) -> np.ndarray:
+        return np.mean([[sum(g in r[q["id"]][:k] for g in q["gold"]) for q in sub] for r in rs], 0)
+
+    res: dict[str, dict] = {}
+
+    def compare(a: str, b: str, k: int, sub: list[dict], kind: str = "alone") -> str:
+        src = alone if kind == "alone" else hyb
+        ha, hb = hits(src[a], k, sub), hits(src[b], k, sub)
+        ng = np.array([len(q["gold"]) for q in sub])
+        idx = np.random.default_rng(0).integers(0, len(sub), (10000, len(sub)))
+        d = (ha[idx].sum(1) - hb[idx].sum(1)) / ng[idx].sum(1)
+        lo, hi = np.percentile(d, [2.5, 97.5])
+        key = f"{kind}/r@{k}/{a}-{b}" + ("/two-page" if len(sub) < len(qs) else "")
+        res[key] = {a: ha.sum() / ng.sum(), b: hb.sum() / ng.sum(),
+                    "d": (ha.sum() - hb.sum()) / ng.sum(), "ci95": [lo, hi]}  # fmt: skip
+        return (f"{a} {ha.sum() / ng.sum():.3f} vs {b} {hb.sum() / ng.sum():.3f}: "
+                f"d {(ha.sum() - hb.sum()) / ng.sum():+.3f}, CI {lo:+.3f} - {hi:+.3f}")  # fmt: skip
+
+    two = [q for q in qs if len(q["gold"]) == 2]
+    print("PRIMARY alone r@20:", compare("100%", "50%", 20, qs))
+    print("alone r@20:", compare("50%", "25%", 20, qs))
+    for k in (10, 20):
+        print(f"alone r@{k} two-page:", compare("100%", "50%", k, two))
+    print("alone r@10:", compare("100%", "50%", 10, qs), "|", compare("50%", "25%", 10, qs))
+    print("hybrid r@10:", compare("100%", "50%", 10, qs, "hybrid"), "|",
+          compare("50%", "25%", 10, qs, "hybrid"))  # fmt: skip
+    (DIR / "curve.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+
+
 if __name__ == "__main__":
     cmds = {"cands": cands, "report": report, "grid_cands": grid_cands, "grid_report": grid_report}
+    cmds["grid_from_ranked"] = grid_from_ranked
+    cmds["arms_report"] = arms_report
+    cmds["curve_report"] = curve_report
     cmds[sys.argv[1]](*sys.argv[2:])

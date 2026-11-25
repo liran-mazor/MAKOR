@@ -121,6 +121,9 @@ else
 fi
 . /app/env.sh
 export PATH=/app/.venv/bin:$PATH  # vllm serve
+case " $* " in *" --search r3 "*)  # vectors for pages the trained embedder has not seen (D69)
+  PYTHONPATH=/app/src .venv/bin/python -m slim.eval.embed_pages 2>&1 | grep -vE "Warning|warn" ;;
+esac
 PYTHONPATH=/app/src nohup .venv/bin/python -m slim.eval.harness_job "$ADIR" \
   "/app/out/r2-$TAG.jsonl" "$@" > /app/run.log 2>&1 &
 EOF
@@ -130,6 +133,11 @@ until "${SSH[@]}" "grep -q '^wrote ' /app/run.log || ! pgrep -f '[s]lim.eval.har
   "${SSH[@]}" "grep -E ' correct, | failed ' /app/run.log | tail -2" || true
 done
 "${SSH[@]}" "grep -vE 'INFO|WARNING' /app/run.log | tail -15"
+if ! "${SSH[@]}" "grep -q '^wrote ' /app/run.log"; then  # job died or hung (the watchdog's stacks are in the log)
+  mkdir -p "$PROC/harness/r2-$TAG.failed"
+  "${SSH[@]}" "tar czf - -C /app out run.log" | tar xzf - -C "$PROC/harness/r2-$TAG.failed" || true
+  echo "job ended without records; partial output and log in $PROC/harness/r2-$TAG.failed"; exit 1
+fi
 mkdir -p "$PROC/harness"
 for try in 1 2 3 4 5; do  # the records exist only on the pod: never terminate before they land
   "${SSH[@]}" "tar czf - -C /app/out ." > "$TMP/out.tgz" && tar xzf "$TMP/out.tgz" -C "$PROC/harness"     && [ -s "$PROC/harness/r2-$TAG.jsonl" ] && break
@@ -137,4 +145,6 @@ for try in 1 2 3 4 5; do  # the records exist only on the pod: never terminate b
 done
 [ -s "$PROC/harness/r2-$TAG.jsonl" ] || { echo "records never copied: pod $POD stays up until $DEADLINE"; POD=""; exit 1; }
 "${SSH[@]}" "cat /app/jail_tests.log 2>/dev/null | tail -1" > "$PROC/harness/r2-$TAG.jail.txt" || true
+[ "$SEARCH" = r3 ] && "${SSH[@]}" "tar czf - -C /app $PROC/search_test/embed_out/ft-b/dev" |
+  tar xzf - -C . || true  # page vectors added on the pod (embed_pages), kept for the next run
 ls -la "$PROC/harness" | grep "$TAG"

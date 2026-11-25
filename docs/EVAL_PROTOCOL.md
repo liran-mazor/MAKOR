@@ -1,6 +1,6 @@
 # Eval protocol
 
-The rules for measuring every SLiM stage, the frontier model as a reference (D38) and paper 2's search-stack arms (D65), on accuracy, citation faithfulness and cost (D33). They are fixed **before** training, and changes are logged in `DECISIONS.md` with a date.
+The rules for measuring every MAKOR stage, the frontier model as a reference (D38) and paper 2's search-stack arms (D65), on accuracy, citation faithfulness and cost (D33). They are fixed **before** training, and changes are logged in `DECISIONS.md` with a date.
 
 Status tags: **[locked]** = decided; **[proposed]** = research-backed default, confirmed in the phase noted.
 
@@ -10,7 +10,9 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **test** is frozen and run **once**, at the end. No training on it, no prompt tuning against it, no reading its failures to fix them. **[locked]**
 - **[proposed, phase 1]** Split by time: the test set uses only filings published after Aug 2026, which should be after the frontier model's knowledge cutoff (D53) and after every model's release. Train on pre-2026 filings. Publish a hash of the test set and keep the test set itself private. After the single final eval, release it as a benchmark (D28).
 - **[locked, D63, D64]** One eval, with each question tagged by segment: **one page** (both cells on the same page), **two pages**, **unanswerable**, and **cross_company** (one cell from each of five filings, `data/dev_cross_company.csv`). Results are reported per segment. Paper 1 reports all four (D64): questions that name several reports get the harness's multi-report mode (a report id on every search, read and citation; 24 turns), while one-report questions keep the round-2 prompt and tools unchanged.
+- **[locked, D69]** Dev grows to 200 with a mix fixed before writing: one page 40, two pages 75, unanswerable 50, cross-company 35, over ~40 filings published before Aug 2026. Results per segment plus a plain average over segments, never one pooled number. Built 2026-11-25 over 38 filings; the 125 new rows are checked by a second model (`verified = model`), not yet by hand. Base-model reference on 200 (D70, 0.6B reranker): macro 39.8% (CI 33.9 – 45.8).
 - **[locked, D26]** Continued pretraining may include the filings that test questions are asked about, never the questions or answers. The test set is reported in two slices: seen (filing in the pretraining corpus) and unseen.
+- **[locked, D71]** Test set: the Q3 2026 reports of 25 issuers, ~230 questions in the dev mix. Half the reports are seen (in continued pretraining), drawn at random within each group from a fixed seed, Phoenix always seen; cross-company questions are left out of seen vs unseen. Issuers with no dev filing are also reported as their own slice. The frontier reference first answers a test sample closed-book; near zero means no contamination.
 - **[proposed, phase 1]** Size: ~300 questions over ≥60 filings, enough to resolve a ~10-point gap:
   - Paired (McNemar) sample size: `n ≈ 7.85 · p_disc / δ²`, where p_disc is the share of questions the two models answer differently and δ is the gap to detect.
   - With p_disc = 0.25 and δ = 0.10: n ≈ 196.
@@ -46,9 +48,9 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **Remove or move the source:** delete the cited value, or move it to another row. A faithful agent stops citing the old place, or answers "not in the report".
 - **Control:** separate "the answer followed the edit" from "the citation followed the edit", starting from the control in arXiv 2609.23053 (open: OPEN_QUESTIONS Q4).
 - **Where:** dev questions during training. The final number comes from the **faithfulness set**: newly written questions on post-Aug-2026 reports, frozen with the test set and run once in phase 8 (D36). Never the test set, since edited copies would leak it.
-- **Stages:** run after every stage. The frontier model runs only the final faithfulness set, once (D38). Continued pretraining is compared on seen vs unseen Phoenix reports (H2).
+- **Stages:** run after every stage. The frontier model runs only the final faithfulness set, once (D38). Continued pretraining is compared on seen vs unseen reports (H2, D71).
 - **Decision rule (D62):** per arm, cite gap minus SFT's, two-sided, paired by item, bootstrap clustered by filing, Holm over the three arms; "unchanged" = 90% CI inside ±δ_F. Arm-vs-arm contrasts (grounding vs plain GRPO, distillation vs plain GRPO) are a second pre-registered family. With 2–3 seeds per arm (Q2), each RL seed starts from its own SFT seed; the bootstrap resamples filings, then seeds, and "changed" also needs every seed to agree on the sign (else "seed-unstable").
-- **Margins:** what counts as "less faithful" for H1 and H2 is set from the power calculation above and written in `decisions/D33.md` before the test set is frozen (open: Q1).
+- **Margins [locked 2026-11-25, D33]:** H1 10 pts, H2 15 pts on F, 80% power; faithfulness set ~300 usable items (~800–1,000 written over ~20 reports).
 
 ## Inside the model [locked, D35, D37]
 

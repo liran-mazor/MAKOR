@@ -161,7 +161,7 @@ def train(
     for sc in c["scales"]:
         with rescale_adapter_scale(m, sc):
             ranked[f"scale{sc}"] = rank(m)
-    if frac == 0.25:
+    if frac == 0.25 or c.get("rank_base"):
         with m.disable_adapter():
             ranked["base"] = rank(m)
     meta = {

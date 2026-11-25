@@ -86,6 +86,12 @@ def train(run, gpu):
     torch.manual_seed(c["seed"])
     groups = [json.loads(line) for line in open(f"{IN}/groups.jsonl", encoding="utf-8")]
     groups = groups[:4] if SMOKE else groups
+    if (frac := float(os.environ.get("EMB_FRAC", 1))) < 1:  # D65 step 10: nested per seed
+        qids = sorted({g["qid"] for g in groups})
+        random.Random(c["seed"]).shuffle(qids)
+        keep = set(qids[: round(frac * len(qids))])
+        groups = [g for g in groups if g["qid"] in keep]
+        log(run, frac=frac, questions=len(keep), groups=len(groups))
     pages = json.load(open(f"{IN}/pages.json", encoding="utf-8"))
     k = c["negs_pool"]
     if c["negatives"] == "student_b":

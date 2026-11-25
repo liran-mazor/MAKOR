@@ -25,6 +25,9 @@ track = [
     "huggingface-hub>=2.4.0",
     "wandb>=0.31.2",
 ]
+aws = [
+    "boto3>=1.44.11",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]

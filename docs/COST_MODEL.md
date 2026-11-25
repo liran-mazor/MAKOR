@@ -2,7 +2,7 @@
 
 How "$/1K tasks" is computed for each side. Every price carries the date it was checked. A **task** is one question answered end to end: all turns, tool calls and retrieval.
 
-## Self-hosted (SLiM)
+## Self-hosted (MAKOR)
 
 ```
 $/1K tasks = GPU $/hr × 1000 / (tasks per hour at the latency SLO)
@@ -50,6 +50,9 @@ $/1K tasks = 1000 × mean over tasks of Σ over turns
 | Context lines (D39): Claude Haiku 5.5, one per page for 5,116 pages, Batch API, once, cached | ~$0.5–1 | rough, ~2K input tokens a page; a one-off, not in $/1K |
 | Search reranker (D49): Qwen3-Reranker-4B on a free Kaggle T4 | $0; ~54 s per question over 50 pages (2,420 s for 45 dev questions) | measured 2026-11-20; too slow for RL rollouts as is, see D50 |
 | Reranker fine-tune (D50): 1,003 questions written by Claude Haiku subagents, then LoRA on Qwen3-Reranker-0.6B, 3 folds + a full model, free Kaggle T4 | $0; 7.4 T4-hours; 7.5 s per question at search time | measured 2026-11-20; missed the bar (0.69 vs 0.76 hit@10) |
+| Reranker step 9 (D65): targeted vs random extra questions, 6 LoRA runs of Qwen3-Reranker-0.6B + untuned-4B teacher scoring, RunPod 3× A100 SXM at $6.57/hr | ≈ $30 (4.6 h pod); ~93 min training per run on one A100, 6 GB VRAM used of 80 | measured 2026-11-25; H100 not needed |
+| Embedder step 10 (D65): data curve, 6 runs of BGE-M3 recipe b on 25%/50% of the questions, RunPod 1× RTX PRO 6000 at $2.69/hr | ≈ $5 (6,743 s pod); ~12 min (25%) to ~23 min (50%) training per run | measured 2026-11-25 |
+| Industry benchmark (D65): open models on RunPod 1x GPU at $2.19/hr (6,871 s pod) + Gemini Embedding 2 (prepay) + Cohere embed/rerank v5.0 pro (prod key) | ≈ $4.2 pod + ≤ ₪15 Gemini prepay + Cohere API (check dashboard) | 2026-11-25; OpenAI text-embedding-3-large ≈ $0.40 estimated ($0.13/M tokens), from $5 prepay |
 | Cohere rerank check (D50 note): 3 models x 45 questions, trial key | $0 | measured 2026-11-20; a reference only, not in the harness |
 | Ingestion vision (D47): Claude Sonnet 5.5 with zoom crops on 307 chart and image-only pages, once, cached | ~$12 at API prices; $0 marginal (run on a Claude subscription) | rough, from subagent token counts (~14K tokens a page); a one-off, not in $/1K |
 | New filing `phoenixfin_2026_Q2` (221 pages): Docling 2.140.0 parse on the laptop CPU (Kaggle GPU queue stalled; that kernel was cancelled unrun) + the D47 vision pass on its 36 chart pages | $0; 1,911 s parse (8.6 s a page); vision ~$1.5 at API prices, $0 marginal (subscription subagents, ~610K tokens over 36 pages) | measured 2026-11-23; a one-off, not in $/1K |

@@ -50,7 +50,7 @@ def test_multi_answer_checks_and_ranking():
 def test_single_report_prompt_unchanged():
     q = {k: v for k, v in Q.items() if k not in ("filings",)}
     assert h.reports_of(q) == ["a"]
-    assert len(h.cross_set()) == 15 and h.cross_set()[0]["pick"].startswith("mizrahi")
+    assert len(h.cross_set()) == 35 and h.cross_set()[0]["pick"].startswith("mizrahi")
 
 
 def test_which_company_from_ranking_when_report_missing():
