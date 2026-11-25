@@ -6,7 +6,7 @@
 # any exit. The pod also carries a terminateAfter deadline (MAX_H hours), in case this script
 # dies with the laptop.
 # Needs RUNPOD_API_KEY in .env and the adapter in data/processed/rerank_adapter/<adapter>/adapter
-#   (uvx modal volume get slim-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
+#   (uvx modal volume get makor-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
 # Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 ...]
 #   env: ADAPTER (default the D52 pick), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
 #   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50)
@@ -52,7 +52,7 @@ trap cleanup EXIT
 
 DEADLINE=$(python -c "import datetime as d; print((d.datetime.now(d.timezone.utc)
   + d.timedelta(hours=$MAX_H)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
-VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'slim-harness',
+VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'makor-harness',
   'imageName': '$IMAGE', 'gpuTypeIdList': '$GPUS'.split(','), 'gpuCount': 1, 'cloudType': '$CLOUD',
   'containerDiskInGb': 120, 'volumeInGb': 0, 'ports': '22/tcp', 'startSsh': True,
   'supportPublicIp': True, 'terminateAfter': '$DEADLINE', 'minCudaVersion': '12.8',

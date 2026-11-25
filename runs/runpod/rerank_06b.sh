@@ -15,7 +15,7 @@ PROC=data/processed
 TAG="$(date +%Y%m%d-%H%M)-$(git rev-parse --short HEAD)-06b"
 SEEDS=(0 1 2)
 
-pod_up slim-rerank-06b "$GPUS" "${CLOUD:-SECURE}" ${#SEEDS[@]} 60 "${MAX_H:-3}"
+pod_up makor-rerank-06b "$GPUS" "${CLOUD:-SECURE}" ${#SEEDS[@]} 60 "${MAX_H:-3}"
 echo "shipping code and data (held-out questions are ranked, never trained on)"
 tar czf - runs/modal_jobs/train_4b.py $PROC/rerank_train_negs.jsonl $PROC/rerank_train_v2.jsonl \
   $PROC/train_search/modal/pages.json $PROC/stage2/grid/union_cands.json \

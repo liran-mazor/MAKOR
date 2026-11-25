@@ -1,9 +1,9 @@
 """Experiment tracking: W&B runs and a private HF dataset of run records (D3, D6).
 
 One W&B project per part of SLiM, so parts never share a table:
-  slim-harness  one run per (records file, variant, sample): totals + a per-question table
-  slim-search   one run per reranker scored on dev (hit@k), one per first-stage embedder (D63)
-  slim-rerank   one run per reranker training run (config + loss curve)
+  makor-harness  one run per (records file, variant, sample): totals + a per-question table
+  makor-search   one run per reranker scored on dev (hit@k), one per first-stage embedder (D63)
+  makor-rerank   one run per reranker training run (config + loss curve)
 Backfill is idempotent: a run ID is derived from its source, and an existing run is skipped.
 
     uv run --extra track python -m slim.eval.track            # backfill everything found locally
@@ -23,7 +23,7 @@ from slim.eval.search_test import PROC, dev_questions, score
 
 ROOT = PROC.parents[1]
 ENTITY = "liranm-slim"
-HF_REPO = "LiranMazor/slim-runs"  # private dataset
+HF_REPO = "LiranMazor/makor-runs"  # private dataset
 
 
 def load_env() -> None:
@@ -61,7 +61,7 @@ def harness(api, wandb) -> None:
             groups[r.get("variant", "base"), r.get("sample", 0)].append(r)
         for (var, s), rs in groups.items():
             rid = run_id("harness", path.stem, var, str(s))
-            if exists(api, "slim-harness", rid):
+            if exists(api, "makor-harness", rid):
                 continue
             cfg = tag_meta(path.stem) | {"file": path.name, "variant": var, "sample": s}
             mtime = time.localtime(path.stat().st_mtime)
@@ -82,7 +82,7 @@ def harness(api, wandb) -> None:
             summ |= {f"tag/{t}": c for t, c in Counter(t for r in rs for t in r["tags"]).items()}
             run = wandb.init(
                 entity=ENTITY,
-                project="slim-harness",
+                project="makor-harness",
                 id=rid,
                 name=f"{path.stem}/{var}-s{s}",
                 group=cfg["model"],
@@ -110,7 +110,7 @@ def search(api, wandb) -> None:
     qs = dev_questions()
     for f in sorted((PROC / "search_test" / "rerank").glob("*.json")):
         rid = run_id("search", f.stem)
-        if exists(api, "slim-search", rid):
+        if exists(api, "makor-search", rid):
             continue
         ranked = {
             qid: list(dict.fromkeys(pid for pid, _ in v))
@@ -119,7 +119,7 @@ def search(api, wandb) -> None:
         if not all(q["id"] in ranked for q in qs):
             continue  # not a dev ranking
         run = wandb.init(
-            entity=ENTITY, project="slim-search", id=rid, name=f.stem, group="dev",
+            entity=ENTITY, project="makor-search", id=rid, name=f.stem, group="dev",
             job_type="dev-eval", tags=["backfill"], config={"reranker": f.stem, "file": f.name},
         )  # fmt: skip
         run.summary.update(score(ranked, qs))
@@ -134,10 +134,10 @@ def first_stage(api, wandb) -> None:
         return
     for name, r in json.loads(f.read_text("utf-8")).items():
         rid = run_id("first-stage", name)
-        if exists(api, "slim-search", rid):
+        if exists(api, "makor-search", rid):
             continue
         run = wandb.init(
-            entity=ENTITY, project="slim-search", id=rid, name=f"first-stage/{name}",
+            entity=ENTITY, project="makor-search", id=rid, name=f"first-stage/{name}",
             group="first-stage", job_type="eval", tags=["D63"],
             config={"embedder": name, "variant": "+ctx"} | r.get("stats", {}),
         )  # fmt: skip
@@ -157,10 +157,10 @@ def dev_sweep(api, wandb) -> None:
         return
     for name, r in json.loads(f.read_text("utf-8")).items():
         rid = run_id("dev-sweep", name)
-        if exists(api, "slim-search", rid):
+        if exists(api, "makor-search", rid):
             continue
         run = wandb.init(
-            entity=ENTITY, project="slim-search", id=rid, name=f"dev-sweep/{name}",
+            entity=ENTITY, project="makor-search", id=rid, name=f"dev-sweep/{name}",
             group="dev-sweep", job_type="eval", tags=["D65"], config={"embedder": name},
         )  # fmt: skip
         run.summary.update({f"dev/{mode}/{k}": v for mode, m in r.items() for k, v in m.items()})
@@ -177,10 +177,10 @@ def stage2(api, wandb) -> None:
         cfg = {"embedder": f.parent.name} | ({"reranker": rer} if rer else {})
         for name, r in json.loads(f.read_text("utf-8")).items():
             rid = run_id("stage2", exp, name)
-            if exists(api, "slim-search", rid):
+            if exists(api, "makor-search", rid):
                 continue
             run = wandb.init(
-                entity=ENTITY, project="slim-search", id=rid, name=f"stage2/{exp}/{name}",
+                entity=ENTITY, project="makor-search", id=rid, name=f"stage2/{exp}/{name}",
                 group="stage2", job_type="eval", tags=["D65"],
                 config=cfg | {"list": name},
             )  # fmt: skip
@@ -195,10 +195,10 @@ def rerank_train(api, wandb, meta_dir: Path) -> None:
     for f in sorted(meta_dir.glob("*.json")):
         m = json.loads(f.read_text("utf-8"))
         rid = run_id("rerank", meta_dir.name, f.stem)
-        if exists(api, "slim-rerank", rid):
+        if exists(api, "makor-rerank", rid):
             continue
         run = wandb.init(
-            entity=ENTITY, project="slim-rerank", id=rid, name=f"{meta_dir.name}/{f.stem}",
+            entity=ENTITY, project="makor-rerank", id=rid, name=f"{meta_dir.name}/{f.stem}",
             job_type="train", tags=["backfill"],
             config=m["cfg"] | {k: m[k] for k in ("frac", "groups", "questions", "versions")},
         )  # fmt: skip

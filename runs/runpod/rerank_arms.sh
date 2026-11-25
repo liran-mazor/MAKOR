@@ -16,7 +16,7 @@ NGPU=${NGPU:-6}
 PROC=data/processed
 TAG="$(date +%Y%m%d-%H%M)-$(git rev-parse --short HEAD)-arms"
 
-pod_up slim-rerank-arms "$GPUS" "${CLOUD:-SECURE}" "$NGPU" 80 "${MAX_H:-4}"
+pod_up makor-rerank-arms "$GPUS" "${CLOUD:-SECURE}" "$NGPU" 80 "${MAX_H:-4}"
 echo "shipping code and data"
 tar czf - runs/modal_jobs/train_4b.py $PROC/rerank_train_negs.jsonl $PROC/rerank_train_v2.jsonl \
   $PROC/train_search/modal/pages.json $PROC/stage2/grid/union_cands.json \

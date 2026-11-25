@@ -43,7 +43,7 @@ trap cleanup EXIT
 
 DEADLINE=$(python -c "import datetime as d; print((d.datetime.now(d.timezone.utc)
   + d.timedelta(hours=$MAX_H)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
-VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'slim-rerank-seeds',
+VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'makor-rerank-seeds',
   'imageName': '$IMAGE', 'gpuTypeIdList': '$GPUS'.split(','), 'gpuCount': ${#SEEDS[@]},
   'cloudType': '$CLOUD', 'containerDiskInGb': 80, 'volumeInGb': 0, 'ports': '22/tcp',
   'startSsh': True, 'supportPublicIp': True, 'terminateAfter': '$DEADLINE',

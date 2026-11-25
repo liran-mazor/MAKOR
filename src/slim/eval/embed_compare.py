@@ -70,7 +70,7 @@ def vectors(d: Path, qs: list[dict]) -> tuple:
 
 
 def dev_corpus(out_dir: str) -> None:
-    """corpus.jsonl + questions.jsonl in the slim-search-corpus form (ctx kept apart, so
+    """corpus.jsonl + questions.jsonl in the makor-search-corpus form (ctx kept apart, so
     ctx + newline + text is load_pages(True)'s text), for running the kernel off Kaggle."""
     ctx = {
         r["page_id"]: r["context"]

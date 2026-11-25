@@ -13,7 +13,7 @@ PROC=data/processed
 TAG="$(date +%Y%m%d-%H%M)-$(git rev-parse --short HEAD)-folds"
 FOLDS=$(uv run python -c "import json; from slim.eval.misses import FOLDS; print(json.dumps(FOLDS))")
 
-pod_up slim-rerank-folds "$GPUS" "${CLOUD:-SECURE}" 3 80 "${MAX_H:-5}"
+pod_up makor-rerank-folds "$GPUS" "${CLOUD:-SECURE}" 3 80 "${MAX_H:-5}"
 echo "shipping code and training data (no held-out pages)"
 tar czf - runs/modal_jobs/train_4b.py $PROC/rerank_train_negs.jsonl $PROC/rerank_train_v2.jsonl \
   $PROC/train_search/modal/pages.json $PROC/train_search/hybrid+ctx.json |

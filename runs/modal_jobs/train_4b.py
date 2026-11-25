@@ -32,7 +32,7 @@ image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
     "torch", "transformers", "peft", "accelerate"
 )
 hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
-runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
+runs_vol = modal.Volume.from_name("makor-rerank-runs", create_if_missing=True)
 
 PRE = (
     "<|im_start|>system\nJudge whether the Document meets the requirements based on the "

@@ -36,9 +36,9 @@ image = (
     .add_local_dir(PROC / "cell_edit", f"{R}/cell_edit")  # D60 edits, for the celledit variant
     .add_local_dir(ROOT / "src" / "slim", "/root/src/slim")
 )
-app = modal.App("slim-harness-r2")
+app = modal.App("makor-harness-r2")
 hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
-runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
+runs_vol = modal.Volume.from_name("makor-rerank-runs", create_if_missing=True)
 
 
 @app.function(
