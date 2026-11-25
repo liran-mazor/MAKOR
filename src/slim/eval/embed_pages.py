@@ -41,4 +41,6 @@ def main(embed: str = "ft-b") -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    main(*sys.argv[1:])  # embedder name: ft-b (default) or bgem3

@@ -9,7 +9,8 @@
 #   (uvx modal volume get makor-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
 # Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 ...]
 #   env: ADAPTER (default the D52 pick), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
-#   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50)
+#   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50;
+#   base = BGE-M3, reranker reads 20), ADAPTER=none for the untrained 0.6B reranker (D72)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VARIANTS=$1
@@ -22,7 +23,7 @@ SEARCH=${SEARCH:-r3}
 GPUS=${GPUS:-NVIDIA L40S}  # comma-separated fallbacks, all 48 GB (speed differs, results don't)
 IMAGE=runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04
 PROC=data/processed
-[ -f "$PROC/rerank_adapter/$ADAPTER/adapter/adapter_model.safetensors" ] || {
+[ "$ADAPTER" = none ] || [ -f "$PROC/rerank_adapter/$ADAPTER/adapter/adapter_model.safetensors" ] || {
   echo "adapter missing; see the header"; exit 1; }
 export RUNPOD_API_KEY=$(grep -E '^RUNPOD_API_KEY=' .env | cut -d= -f2- | tr -d '"\r')
 gql() {  # gql QUERY [VARIABLES_JSON] -> data as JSON; errors fail loudly
@@ -39,6 +40,7 @@ json() { python -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 SHA=$(git rev-parse --short HEAD)
 TAG="$(date +%Y%m%d-%H%M)-$SHA-qwen-runpod-${VARIANTS//,/+}"
+[ "$SEARCH" = r3 ] && [ "$ADAPTER" = 20261120-1412-2568b7b/frac1.0 ] || TAG="$TAG-$SEARCH-${ADAPTER////_}"  # D72 stacks
 TMP=$(mktemp -d)
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/key"
 POD="" T0=""
@@ -87,12 +89,13 @@ uv run python -c "from pathlib import Path; from slim.eval.harness_job import ct
 ctx_labels(Path('$PROC'), Path('$PROC/page_labels_ctx.csv'))"  # Windows python: no /tmp
 EMB="$PROC/search_test/bgem3/ids.json $PROC/search_test/bgem3/pages_ctx.npy"
 [ "$SEARCH" = r3 ] && EMB="$PROC/embed_model/ft-b/model $PROC/search_test/embed_out/ft-b/dev"
+ADAPTER_PATH="$PROC/rerank_adapter/$ADAPTER/adapter"
+[ "$ADAPTER" = none ] && ADAPTER_PATH=""  # untrained 0.6B, pulled from Hugging Face on the pod
 echo "shipping code and data"
 # shellcheck disable=SC2086  # EMB is a list of paths
 tar czf - src/slim tests/test_jail.py tests/test_sandbox.py data/dev_questions.csv \
   data/dev_cross_company.csv $PROC/context_lines.jsonl $EMB $PROC/vision/md $PROC/pages \
-  $PROC/cell_edit \
-  "$PROC/rerank_adapter/$ADAPTER/adapter" "$PROC/page_labels_ctx.csv" |
+  $PROC/cell_edit $ADAPTER_PATH "$PROC/page_labels_ctx.csv" |
   "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app && mv /app/$PROC/page_labels_ctx.csv /app/$PROC/page_labels.csv"
 "${SSH[@]}" bash -s -- "$JAIL" "$PROC/rerank_adapter/$ADAPTER" "$TAG" "$VARIANTS" --search "$SEARCH" "$@" <<'EOF'
 set -e
@@ -121,9 +124,11 @@ else
 fi
 . /app/env.sh
 export PATH=/app/.venv/bin:$PATH  # vllm serve
-case " $* " in *" --search r3 "*)  # vectors for pages the trained embedder has not seen (D69)
-  PYTHONPATH=/app/src .venv/bin/python -m slim.eval.embed_pages 2>&1 | grep -vE "Warning|warn" ;;
+case " $* " in  # vectors for pages the embedder has not seen yet (D69's new dev filings)
+  *" --search r3 "*) EMBED=ft-b ;;
+  *) EMBED=bgem3 ;;
 esac
+PYTHONPATH=/app/src .venv/bin/python -m slim.eval.embed_pages $EMBED 2>&1 | grep -vE "Warning|warn"
 PYTHONPATH=/app/src nohup .venv/bin/python -m slim.eval.harness_job "$ADIR" \
   "/app/out/r2-$TAG.jsonl" "$@" > /app/run.log 2>&1 &
 EOF
@@ -145,6 +150,7 @@ for try in 1 2 3 4 5; do  # the records exist only on the pod: never terminate b
 done
 [ -s "$PROC/harness/r2-$TAG.jsonl" ] || { echo "records never copied: pod $POD stays up until $DEADLINE"; POD=""; exit 1; }
 "${SSH[@]}" "cat /app/jail_tests.log 2>/dev/null | tail -1" > "$PROC/harness/r2-$TAG.jail.txt" || true
-[ "$SEARCH" = r3 ] && "${SSH[@]}" "tar czf - -C /app $PROC/search_test/embed_out/ft-b/dev" |
-  tar xzf - -C . || true  # page vectors added on the pod (embed_pages), kept for the next run
+VDIR=$PROC/search_test/bgem3
+[ "$SEARCH" = r3 ] && VDIR=$PROC/search_test/embed_out/ft-b/dev
+"${SSH[@]}" "tar czf - -C /app $VDIR" | tar xzf - -C . || true  # vectors added on the pod, kept
 ls -la "$PROC/harness" | grep "$TAG"

@@ -47,7 +47,8 @@ SAMPLING = {
     "nothink": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
                 "presence_penalty": 1.5},
 }  # fmt: skip
-SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20)}  # search setup -> (embedder, reranker depth)
+SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20), "base": ("bgem3", 20)}  # -> (embedder, depth)
+# "base": D72 end-to-end, untrained BGE-M3 with the reranker reading 20, as MAKOR-Embed does
 POLICY_PORT, RR_PORT = 18000, 18001  # RunPod images proxy 8000/8001 through nginx
 VLLM = "vllm==0.34.0"  # pinned: the version of the D66 sweep; every harness run uses the same
 SPLIT_AT = "never from memory."
@@ -111,14 +112,17 @@ def job(
     from concurrent.futures import ThreadPoolExecutor
 
     from slim.eval import harness as h
-    from slim.eval.search_report import RERANK_4B, Search
+    from slim.eval.search_report import RERANK_06B, RERANK_4B, Search
     from slim.eval.search_test import load_pages
 
     c = CFG | {"k": k}
-    cfg = json.loads((adapter_dir / "adapter" / "adapter_config.json").read_text())
-    base = cfg.get("base_model_name_or_path") or RERANK_4B  # the 4B (D52) or the 0.6B (D70)
-    merged = adapter_dir / "merged"
-    if not (merged / "config.json").exists():
+    acfg = adapter_dir / "adapter" / "adapter_config.json"
+    if acfg.exists():
+        base = json.loads(acfg.read_text()).get("base_model_name_or_path") or RERANK_4B
+        merged = adapter_dir / "merged"  # the 4B (D52) or the 0.6B (D70), LoRA merged
+    else:  # no adapter: the untrained reranker as published (D72 end-to-end)
+        base = merged = RERANK_06B
+    if acfg.exists() and not (merged / "config.json").exists():
         merge_reranker(base, str(adapter_dir / "adapter"), merged)
         commit()
     mem = "--gpu-memory-utilization"
