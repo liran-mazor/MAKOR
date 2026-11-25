@@ -67,7 +67,7 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 | 6b | **Inside the model:** probe + activation patching on the SFT and GRPO checkpoints, then steering the GRPO model; time-boxed to two weeks; patching and steering are mandatory for paper 1, the probe is cut first if late (D35, D37, D41); the safety check runs on the same checkpoints and is cut first (D46) | ~20 Mar–3 Apr 2027 |
 | 7 | **Serving:** BF16 / FP8 / AWQ grid with vLLM; accuracy and faithfulness lost, latency, throughput, cost at realistic GPU use (D24) | Apr 2027 |
 | 8 | **Final eval + cost:** test set once, every lifecycle rung: accuracy, paired CIs, $/1K tasks; faithful-citation rate from the separate frozen faithfulness set (D36) | by ~10 Apr 2027 |
-| 9 | **Papers + report:** paper 1 to its workshop and its long version to arXiv, then paper 2 a few days later (D29, D33, D40); then a public post summarizing them; MAKOR released after the final eval | Apr–May 2027 |
+| 9 | **Papers + report:** paper 2 to ACL 2027 via ARR by 4 Jan 2027 (D72); paper 1 to its workshop and its long version to arXiv (D29, D33, D40); then a public post summarizing them; MAKOR released after the final eval | Apr–May 2027 |
 
 Every stage is one measured rung: base → +continued pretraining → +SFT → +GRPO → quantized (D17). A faithfulness check runs after each one (D33). Phase 3b is not a rung: it is paper 2's separate search-stack study, scored on retrieval alone, and paper 1's harness stays frozen (D54, D65).
 
