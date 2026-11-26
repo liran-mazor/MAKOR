@@ -1,0 +1,81 @@
+# D65 error analysis on dev (slim.eval.error_analysis): per-question rankings of both search
+# stacks, first stage (top 20) and after the 0.6B reranker, for all answerable dev questions.
+#   untrained: off-the-shelf BGE-M3 + BM25 (RRF), untrained Qwen3-Reranker-0.6B
+#   MAKOR:     ft-b + BM25 (RRF), the 0.6B with LoRA adapter 06b-s0 (slim-rerank-runs volume)
+# Run: uvx modal run runs/modal_jobs/error_analysis.py
+# Then: uv run python -m slim.eval.error_analysis
+import json
+import sys
+from pathlib import Path
+
+import modal
+
+_HERE = Path(__file__).resolve()  # runs/modal_jobs/ locally, /root/ in the container
+ROOT = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/root")
+PROC = ROOT / "data" / "processed"
+sys.path.insert(0, str(ROOT / "src"))
+from slim.eval.harness_job import ctx_labels  # noqa: E402
+
+R = "/root/data/processed"
+LABELS = PROC / "page_labels_ctx.csv"  # only filings with context lines, as in harness_r2
+OUT = PROC / "stage2" / "error_analysis_rankings_dev.json"
+if modal.is_local():
+    ctx_labels(PROC, LABELS)
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install("torch", "transformers", "bm25s", "sentence-transformers", "peft", "numpy")
+    .env({"PYTHONPATH": "/root/src"})
+    .add_local_file(ROOT / "data" / "dev_questions.csv", "/root/data/dev_questions.csv")
+    .add_local_file(LABELS, f"{R}/page_labels.csv")
+    .add_local_file(PROC / "context_lines.jsonl", f"{R}/context_lines.jsonl")
+    .add_local_file(PROC / "search_test/bgem3/ids.json", f"{R}/search_test/bgem3/ids.json")
+    .add_local_file(
+        PROC / "search_test/bgem3/pages_ctx.npy", f"{R}/search_test/bgem3/pages_ctx.npy"
+    )
+    .add_local_dir(PROC / "search_test/embed_out/ft-b/dev", f"{R}/search_test/embed_out/ft-b/dev")
+    .add_local_dir(PROC / "embed_model/ft-b/model", f"{R}/embed_model/ft-b/model")
+    .add_local_dir(PROC / "vision" / "md", f"{R}/vision/md")
+    .add_local_dir(PROC / "pages", f"{R}/pages")
+    .add_local_dir(ROOT / "src" / "slim", "/root/src/slim")
+)
+app = modal.App("makor-error-analysis")
+hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
+runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
+
+
+@app.function(image=image, gpu="L40S", timeout=2 * 3600,
+              volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol})  # fmt: skip
+def rank() -> dict:
+    import gc
+
+    import torch
+
+    from slim.eval import embed_pages
+    from slim.eval.search_report import RERANK_06B, Search
+    from slim.eval.search_test import dev_questions
+
+    embed_pages.main("bgem3")  # D69 dev filings the Kaggle BGE-M3 run never encoded
+    embed_pages.main("ft-b")  # no-op unless pages were added
+    qs = dev_questions()  # answerable dev questions only
+    out = {}
+    for name, embed, adapter in (("untrained", "bgem3", None),
+                                 ("makor", "ft-b", "/runs/06b-s0/adapter")):  # fmt: skip
+        s = Search(RERANK_06B, adapter=adapter, embed=embed)
+        out[name] = {}
+        for i, q in enumerate(qs):
+            first = s.first_stage(q["filing"], q["question"])
+            out[name][q["id"]] = {"first": first, "rerank": s.rerank(q["question"], first)}
+            if i % 20 == 0:
+                print(name, i, len(qs), flush=True)
+        del s
+        gc.collect()
+        torch.cuda.empty_cache()
+    return out
+
+
+@app.local_entrypoint()
+def main():
+    res = rank.remote()
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(res), encoding="utf-8")
+    print(f"wrote {OUT}: {', '.join(f'{k} {len(v)}' for k, v in res.items())} questions")
