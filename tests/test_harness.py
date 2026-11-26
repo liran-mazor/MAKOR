@@ -175,3 +175,12 @@ def test_percent_and_ratio_are_the_same_value():
     pct = Q | {"unit": "%"}
     assert grade(pct, {"value": "0.0429", "unit": "יחס", "pages": [2]})["correct"]
     assert grade(pct, {"value": "4.29", "unit": "%", "pages": [2]})["correct"]
+
+
+def test_empty_search_is_a_tool_error_not_a_search():  # D75: the Gemini API rejects ""
+    def boom(filing, query, k):
+        raise AssertionError("search called with an empty query")
+
+    turns = scripted([call("search", query="  ")], [call("answer", not_in_report=True)])
+    r = run_question(Q, turns, boom, PAGES, SNIP, 6)
+    assert r["tool_errors"] == 1 and r["seen_pages"] == [] and r["grade"]["answered"]

@@ -481,6 +481,8 @@ def run_question(
                     out = f"answer not accepted: {problem}"
             elif multi and name in ("search", "read_page") and args.get("report") not in reports:
                 out, rec["tool_errors"] = "error: unknown report id", rec["tool_errors"] + 1
+            elif name == "search" and not str(args.get("query", "")).strip():  # D75: every arm
+                out, rec["tool_errors"] = "error: empty query", rec["tool_errors"] + 1
             elif name == "search":
                 f = args["report"] if multi else filing
                 hits = search(f, str(args.get("query", "")), TOP_K)
