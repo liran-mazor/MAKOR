@@ -230,6 +230,59 @@ def report() -> None:
     (PROC / "stage2" / "industry.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 
+def by_company() -> None:
+    """r@10 per held-out company (one per sector) for the headline rows; paired bootstrap CIs."""
+    from slim.eval.stage2 import _grid_lists
+
+    qs = held_questions()
+    _, lists = _grid_lists()
+
+    def hits(rankings: list[dict]) -> np.ndarray:
+        h = [[sum(g in r[q["id"]][:10] for g in q["gold"]) for q in qs] for r in rankings]
+        return np.mean(h, 0)
+
+    def reranked(scores: str) -> dict:
+        s = {
+            q: dict(v) for q, v in json.loads((GRID / f"scores-{scores}.json").read_text()).items()
+        }
+        return {q: sorted(lst, key=lambda p: -s[q][p]) for q, lst in lists["ft-b@20"].items()}
+
+    d = PROC / "train_search" / "bgem3"
+    allq = [json.loads(x) for x in (PROC / "rerank_train_v2.jsonl").open(encoding="utf-8")]
+    keep = [i for i, q in enumerate(allq) if q["held_out"]]
+    base = (json.loads((d / "ids.json").read_text()), np.load(d / "pages_ctx.npy"),
+            np.load(d / "q.npy")[keep])  # fmt: skip
+    rows = {  # name -> (hits per question, the MAKOR row it is compared with)
+        "MAKOR-Embed": hits(
+            [dense(*vectors(OUT / r / "held", qs), qs) for r in ("ft-b", "ft-b.14", "ft-b.15")]
+        ),
+        "BGE-M3 (untrained)": hits([dense(*base, qs)]),
+        "Gemini embedding 2": hits([dense(*vectors(OUT / "gemini-embedding-2" / "held", qs), qs)]),
+        "Cohere embed v5 pro": hits([dense(*vectors(OUT / "embed-v5.0-pro" / "held", qs), qs)]),
+        "MAKOR-Rerank": hits([reranked(f"06b.s{s}") for s in (0, 1, 2)]),
+        "0.6B reranker (untrained)": hits([reranked("06b-base")]),
+        "Cohere rerank v5 pro": hits([reranked("rerank-v5.0-pro")]),
+    }  # fmt: skip
+    ng = np.array([len(q["gold"]) for q in qs])
+    comp = np.array([next(iter(q["gold"])).split("_")[0] for q in qs])
+    res: dict = {}
+    for c in HELD:
+        m = comp == c
+        idx = np.random.default_rng(0).integers(0, m.sum(), (10000, m.sum()))
+        n, res[c] = ng[m], {"questions": int(m.sum())}
+        print(f"\n{c}: {m.sum()} questions")
+        for name, h in rows.items():
+            ref = rows["MAKOR-Rerank" if "rerank" in name.lower() else "MAKOR-Embed"][m]
+            h = h[m]
+            dd = (ref[idx].sum(1) - h[idx].sum(1)) / n[idx].sum(1)
+            lo, hi = np.percentile(dd, [2.5, 97.5])
+            r10, gap = h.sum() / n.sum(), (ref.sum() - h.sum()) / n.sum()
+            res[c][name] = {"r@10": r10, "makor_minus": gap, "ci": [lo, hi]}
+            print(f"  {name:28} {r10:.3f}   MAKOR {gap:+.3f} ({lo:+.3f} – {hi:+.3f})")
+    (PROC / "stage2" / "industry_by_company.json").write_text(json.dumps(res, indent=1))
+
+
 if __name__ == "__main__":
     cmds = {"embed": embed, "embed_dev": embed_dev, "rerank": rerank, "report": report}
+    cmds["by_company"] = by_company
     cmds[sys.argv[1]](*sys.argv[2:])
