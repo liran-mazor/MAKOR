@@ -3,11 +3,13 @@
 Same steps as dev (`slim.data.dev_grow`): drops go, fixes are applied, answers are recomputed at
 full precision, and rows are picked by the locked mix, round-robin over filings, in draft order
 (never by any model's results). On top of the checker's drops, Liran's strict rule (2026-11-26)
-drops every row the checker passed but flagged against D15's two-table rule (`STRICT`).
+drops every row the checker passed but flagged against D15's two-table rule (`STRICT`), and
+a third check of the assembled set (2026-11-26) drops 27 more against the same rule, listed by
+file and question in the private `review_drops.csv` (values read from running text are kept).
 
 The mix is D71's (one page 46, two pages 86, unanswerable 58, cross-company 40) minus Clal's
 share: Clal is dropped (its Q3 2026 report was not out in time). `<stem>_extra.csv` drafts are
-the 10 one-page rows added after the strict drops.
+the one-page rows added after the strict drops; `<stem>_extra2.csv` replace the third-check drops.
 
 The output stays private (gitignored); only its SHA-256 goes in DATA_CARD.
 
@@ -41,12 +43,17 @@ STRICT = {  # (draft stem, 1-based row): why it fails the spirit of D15
 }
 
 
+REVIEW = {(r["file"], r["question"]) for r in g.read(DRAFTS / "review_drops.csv")}
+
+
 def checked(draft) -> list[dict]:
-    """g.checked, minus the strict drops (rows keep their draft order)."""
+    """g.checked, minus the strict and third-check drops (rows keep their draft order)."""
     rows = g.checked(draft)
     chk = g.read(draft.with_name(draft.stem + ".check.csv")) if rows else []
     kept = [c for c in chk if c["verdict"].strip() != "drop" and 0 < int(c["row"])]
-    return [r for r, c in zip(rows, kept, strict=True) if (draft.stem, int(c["row"])) not in STRICT]
+    return [r for r, c in zip(rows, kept, strict=True)
+            if (draft.stem, int(c["row"])) not in STRICT
+            and (r.get("file", ""), r["question"]) not in REVIEW]  # fmt: skip
 
 
 def main(write: bool) -> None:
