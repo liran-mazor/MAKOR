@@ -9,6 +9,8 @@ results are appended to a JSONL file keyed by page_id, so a rerun only sends mis
     uv run python -m slim.data.context_lines collect  # wait for it, write results
 
 Add --train for the 2024 reranker-training reports (D52); they have no vision text.
+Add --test for the 24 sealed test reports (D71, D77): the same index step every arm searches;
+pages only, never the questions.
 
 Needs ANTHROPIC_API_KEY in the environment or in .env.
 """
@@ -76,6 +78,14 @@ def use_train() -> None:
     global LABELS, PAGES, OUT, STATE
     LABELS, PAGES = PROC / "train_page_labels.csv", PROC / "train_pages"
     OUT, STATE = PROC / "train_context_lines.jsonl", PROC / "train_context_lines_batch.json"
+
+
+def use_test() -> None:
+    """The sealed test reports (D71): their own folder under data/processed/test/."""
+    global LABELS, PAGES, VISION, OUT, STATE
+    t = PROC / "test"
+    LABELS, PAGES, VISION = t / "page_labels.csv", t / "pages", t / "vision" / "md"
+    OUT, STATE = t / "context_lines.jsonl", t / "context_lines_batch.json"
 
 
 def load_env() -> None:
@@ -246,6 +256,9 @@ if __name__ == "__main__":
     if "--train" in sys.argv:
         sys.argv.remove("--train")
         use_train()
+    if "--test" in sys.argv:
+        sys.argv.remove("--test")
+        use_test()
     if sys.argv[1] in ("files", "merge"):
         {"files": files, "merge": merge}[sys.argv[1]](*sys.argv[2:])
     else:

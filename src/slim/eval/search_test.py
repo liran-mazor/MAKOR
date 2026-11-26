@@ -58,18 +58,18 @@ def tokens(text: str) -> list[str]:
     return out
 
 
-def load_pages(with_context: bool) -> dict[str, list[tuple[str, str]]]:
-    """filing stem -> [(page_id, searchable text)]"""
+def load_pages(with_context: bool, root: Path = PROC) -> dict[str, list[tuple[str, str]]]:
+    """filing stem -> [(page_id, searchable text)]; root = PROC / "test" for the sealed reports"""
     ctx = {}
     if with_context:
-        for line in (PROC / "context_lines.jsonl").open(encoding="utf-8"):
+        for line in (root / "context_lines.jsonl").open(encoding="utf-8"):
             r = json.loads(line)
             ctx[r["page_id"]] = r["context"]
     out = defaultdict(list)
-    for r in csv.DictReader((PROC / "page_labels.csv").open(encoding="utf-8")):
+    for r in csv.DictReader((root / "page_labels.csv").open(encoding="utf-8")):
         pid = r["page_id"]
-        parts = [r["heading"], _IMG.sub(" ", (PROC / "pages" / f"{pid}.md").read_text("utf-8"))]
-        vision = PROC / "vision" / "md" / f"{pid}.md"
+        parts = [r["heading"], _IMG.sub(" ", (root / "pages" / f"{pid}.md").read_text("utf-8"))]
+        vision = root / "vision" / "md" / f"{pid}.md"
         if vision.exists():
             parts.append(vision.read_text(encoding="utf-8"))
         if with_context:

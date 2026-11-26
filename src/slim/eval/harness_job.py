@@ -142,16 +142,25 @@ def job(
                     first_k=first_k)  # fmt: skip
     for pid in [] if api else search.text:  # cut every page once, before threads share it
         search.cut(pid)
-    lock, cache, spent = threading.Lock(), {}, []
+    lock, cache, spent, searchlog = threading.Lock(), {}, [], []
 
     def safe_search(f, q, k):  # same query twice -> cached result
         if (f, q, k) not in cache:
             t = time.time()
             qvec = search.embed(q) if api else None  # an API call: outside the lock
             with lock:  # shared query embedder and BM25 indexes
+                t1 = time.time()
                 cands = search.first_stage(f, q, qvec)
-            cache[f, q, k] = search.rerank(q, cands)[:k]  # vLLM batches concurrent calls
+            t2 = time.time()
+            ranked = search.rerank(q, cands)  # vLLM batches concurrent calls
+            cache[f, q, k] = ranked[:k]
             spent.append(time.time() - t)
+            # D77: the full first-stage list, every reranker score and per-stage times
+            searchlog.append({"filing": f, "query": q, "k": k, "first": cands,
+                              "rerank": [[p, float(s)] for p, s in ranked],
+                              "ms": {"embed": round(1000 * (t1 - t), 1),
+                                     "first": round(1000 * (t2 - t1), 1),
+                                     "rerank": round(1000 * (time.time() - t2), 1)}})  # fmt: skip
         return cache[f, q, k]
 
     def rerank_docs(q, pids, docs):  # celledit: edited pages by keyword, not as the batch size
@@ -216,6 +225,10 @@ def job(
             with ThreadPoolExecutor(c["workers"]) as ex:
                 got = [r for r in ex.map(one, items) if r]
             f.close()
+            with (out_dir / f"{var}-s{s}-searches.jsonl").open("w", encoding="utf-8") as g:
+                for row in searchlog:  # searches first made in this variant and sample
+                    g.write(json.dumps(row, ensure_ascii=False) + "\n")
+            searchlog.clear()
             commit()
             recs += got
             ok = sum(r["grade"]["correct"] for r in got)
