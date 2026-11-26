@@ -6,7 +6,8 @@ full precision, and rows are picked by the locked mix, round-robin over filings,
 drops every row the checker passed but flagged against D15's two-table rule (`STRICT`).
 
 The mix is D71's (one page 46, two pages 86, unanswerable 58, cross-company 40) minus Clal's
-share, which is added when Clal's Q3 2026 report is published.
+share: Clal is dropped (its Q3 2026 report was not out in time). `<stem>_extra.csv` drafts are
+the 10 one-page rows added after the strict drops.
 
 The output stays private (gitignored); only its SHA-256 goes in DATA_CARD.
 
