@@ -29,6 +29,8 @@ Public Israeli company filings from TASE's Maya and the ISA's MAGNA systems. **P
 
 Test split: _TBD (filings published after Aug 2026)._
 
+**Faithfulness reports (D36, D71, 2026-11-26):** 20 Q3 2026 reports (published 4–26 Nov 2026) from issuers outside the 25 test issuers and their groups, in `data/raw/faith/` and `data/manifest.csv` (Maya URL, SHA-256; security numbers TODO). Finance (11): orsh, idi, analyst, sraccord, greystone, weshare, yaakov, malran, manif, navi, castlen. Real sector (9, finance ran short): azrieli, melisron, bezeq, delek, strauss, big, opc, shapir, elal. Picked from Maya's finance list and the TA-35 list for Q3 2026; Sion was dropped (its filing is an English 10-Q), and Shufersal, Paz and Electra had no Q3 2026 report there yet. Bezeq's report is 1780605 (1780609 has no PDF at `-00`). Big's and Strauss's text layer comes out in reversed word order in pypdf; check their Docling parse before writing questions.
+
 ## How the dev questions are written
 
 The slice dev questions are drafted by an LLM assistant (Claude) from the rendered PDF pages: it proposes the two source cells and the question. The author then checks every value, page, row and column against the PDF before a row is marked `verified`. This is disclosed because model-drafted questions can lean toward what models find easy. Since 2026-10-08.
