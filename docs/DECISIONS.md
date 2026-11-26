@@ -40,7 +40,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 ## Research framing (Nov 2026)
 
 - **D29** Two publication targets, in sequence; results by ~10 Apr 2027 · live (scoped to paper 1 by D40) · ACL workshop first, EMNLP via ARR if rejected.
-- **D30** Second annotator on the test set · live · at least 20% of test questions, agreement reported.
+- **D30** Second annotator on the test set · dropped 2026-11-26 · replaced by three model checks plus Liran's hand check of flagged rows; a limitation in the paper.
 - **D31** Citation faithfulness: one test, no separate track before the paper · superseded by D33 and D35 · faithfulness became core (D33) and interpretability moved into the paper (D35, D41).
 - **D32** TASE reply on the remaining downloads · live · 75 reports cleared; redistribution not confirmed.
 - **D33** Research framing: citation faithfulness · live · paper 1's question, H1 and H2.
@@ -87,3 +87,4 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D73** Paper 2 end-to-end test on dev: same untrained 4B agent, untrained search stack vs MAKOR-Embed + MAKOR-Rerank · live · 200 dev questions × 3 samples, accuracy and right-page citation, paired CI; Gemini + Cohere arm only if keys stay off the pod; result (Modal, gVisor in place of nsjail): MAKOR stack +5.1 pts answer accuracy (CI 0.2 – 10.0), +9.3 pts abstention on unanswerable; Gemini + Cohere 40.3%, between the two, not clearly apart from either
 - **D74** Release without report text: questions, answers, page numbers under CC BY 4.0 plus a MAYA download script · live · closes Q7; public filings are not free to redistribute
 - **D75** Paper 2 arms frozen for the sealed test · live · search 2×2 + industry rows + Gemini/Cohere; end-to-end 3 arms; MAKOR-Embed seed 13, MAKOR-Rerank 06b-s0; empty search is a tool error for every arm; sealed run is both search-only and end-to-end (Liran); paper 1 never uses the sealed numbers, cites its untrained number from paper 2
+- **D76** Faithfulness questions: one page, two numbers, same table allowed, tagged `same_table` / `two_tables` · live · ~45 per report, ~900 over 20; reported overall and per tag; amends D15's two-table rule for this set only
