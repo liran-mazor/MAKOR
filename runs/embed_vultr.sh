@@ -49,7 +49,7 @@ for _ in $(seq 60); do "${SSH[@]}" true 2>/dev/null && break; sleep 5; done
 
 tar czf - -C runs/kaggle/embed slim-embed.py | "${SSH[@]}" "mkdir -p /app && tar xzf - -C /app"
 tar czf - -C data/processed/search_test/embed_in corpus.jsonl questions.jsonl |
-  "${SSH[@]}" "mkdir -p /kaggle/input/makor-search-corpus && tar xzf - -C /kaggle/input/makor-search-corpus"
+  "${SSH[@]}" "mkdir -p /kaggle/input/slim-search-corpus && tar xzf - -C /kaggle/input/slim-search-corpus"
 tar czf - -C data/processed/train_search/kaggle corpus.jsonl questions.jsonl |
   "${SSH[@]}" "mkdir -p /kaggle/input/slim-train-corpus /kaggle/working && tar xzf - -C /kaggle/input/slim-train-corpus"
 "${SSH[@]}" bash -s -- "$@" <<'EOF'

@@ -6,7 +6,7 @@
 # any exit. The pod also carries a terminateAfter deadline (MAX_H hours), in case this script
 # dies with the laptop.
 # Needs RUNPOD_API_KEY in .env and the adapter in data/processed/rerank_adapter/<adapter>/adapter
-#   (uvx modal volume get makor-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
+#   (uvx modal volume get slim-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
 # Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 ...]
 #   env: ADAPTER (default the D52 pick), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
 #   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50;

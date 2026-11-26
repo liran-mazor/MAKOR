@@ -1,6 +1,9 @@
 # Harness runs on Modal (D54): the job itself is slim.eval.harness_job (shared with RunPod);
 # this file only builds the image, mounts the volumes and saves the records locally.
 # Run: uvx modal run runs/modal_jobs/harness_r2.py --adapter 20261120-1412-2568b7b/frac1.0
+# D73 end-to-end stacks: --search base --adapter none (untrained) or --search r3 --adapter 06b-s0
+# (MAKOR); the adapter must be on the slim-rerank-runs volume. Modal runs every container in
+# gVisor, which stands in for the nsjail outer wall that RunPod pods would not start (2026-11-26).
 import json
 import subprocess
 import sys
@@ -31,6 +34,8 @@ image = (
     .add_local_file(
         PROC / "search_test/bgem3/pages_ctx.npy", f"{R}/search_test/bgem3/pages_ctx.npy"
     )
+    .add_local_dir(PROC / "search_test/embed_out/ft-b/dev", f"{R}/search_test/embed_out/ft-b/dev")
+    .add_local_dir(PROC / "embed_model/ft-b/model", f"{R}/embed_model/ft-b/model")
     .add_local_dir(PROC / "vision" / "md", f"{R}/vision/md")
     .add_local_dir(PROC / "pages", f"{R}/pages")
     .add_local_dir(PROC / "cell_edit", f"{R}/cell_edit")  # D60 edits, for the celledit variant
@@ -38,13 +43,13 @@ image = (
 )
 app = modal.App("makor-harness-r2")
 hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
-runs_vol = modal.Volume.from_name("makor-rerank-runs", create_if_missing=True)
+runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
 
 
 @app.function(
     image=image,
     gpu="L40S",
-    timeout=5 * 3600,
+    timeout=12 * 3600,
     volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol},
 )
 def run(
@@ -56,9 +61,14 @@ def run(
     k=1,
     segment="single",
     sampling=False,
+    search="r3",
 ) -> list[dict]:
-    return job(Path(f"/runs/{adapter}"), Path(f"/runs/harness-r2/{tag}"), variants, smoke, model,
-               k, segment, commit=runs_vol.commit, sampling=sampling)  # fmt: skip
+    from slim.eval import embed_pages
+
+    embed_pages.main("ft-b" if search == "r3" else "bgem3")  # pages added since encoding (D69)
+    out = Path(f"/runs/harness-r2/{tag}")
+    return job(Path(f"/runs/{adapter}"), out, variants, smoke, model, k, segment,
+               commit=runs_vol.commit, sampling=sampling, search_setup=search)  # fmt: skip
 
 
 @app.local_entrypoint()
@@ -70,13 +80,15 @@ def main(
     k: int = 1,
     segment: str = "single",
     sampling: bool = False,
+    search: str = "r3",
 ):
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
     tag = f"{time.strftime('%Y%m%d-%H%M')}-{sha.stdout.strip()}-{model}"
     tag += ("" if segment == "single" else f"-{segment}") + ("-smoke" if smoke else "")
     tag += "-samp" if sampling else ""  # D66: model-card sampling per mode
     tag += "" if variants == "base" else "-" + variants.replace(",", "+")  # parallel jobs differ
-    recs = run.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling)
+    tag += f"-{search}-{adapter.replace('/', '_')}"  # D73: one run per search stack
+    recs = run.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling, search)
     out = PROC / "harness" / f"r2-{tag}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as f:

@@ -1,7 +1,7 @@
 # Fine-tune BGE-M3 (D65 runs a, b, c) on the two Kaggle T4s, then encode dev and held-out pages
 # with each trained model in the format of runs/kaggle/embed (scored by slim.eval.embed_compare).
 # Inputs: slim-embed-groups (groups.jsonl and pages.json from `slim.data.embed_train_data`,
-# configs/bge-m3/ft_*.yaml), makor-search-corpus and slim-train-corpus (as runs/kaggle/embed).
+# configs/bge-m3/ft_*.yaml), slim-search-corpus and slim-train-corpus (as runs/kaggle/embed).
 # a: contrastive only. b: plus KL to the LoRA 4B reranker's softened scores. c: as b, from the
 # base again, with each group's negatives re-ranked by run b's model (ANCE-style). a and b run in
 # parallel (GPU 0 and 1) in one kernel, which keeps b's model in its output; c runs in a second
