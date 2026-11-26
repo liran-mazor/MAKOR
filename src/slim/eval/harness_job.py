@@ -47,7 +47,7 @@ SAMPLING = {
     "nothink": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
                 "presence_penalty": 1.5},
 }  # fmt: skip
-SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20), "base": ("bgem3", 20)}  # -> (embedder, depth)
+SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20), "base": ("bgem3", 20), "api": ("gemini", 20)}
 # "base": D72 end-to-end, untrained BGE-M3 with the reranker reading 20, as MAKOR-Embed does
 POLICY_PORT, RR_PORT = 18000, 18001  # RunPod images proxy 8000/8001 through nginx
 VLLM = "vllm==0.34.0"  # pinned: the version of the D66 sweep; every harness run uses the same
@@ -112,22 +112,26 @@ def job(
     from concurrent.futures import ThreadPoolExecutor
 
     from slim.eval import harness as h
-    from slim.eval.search_report import RERANK_06B, RERANK_4B, Search
+    from slim.eval.search_report import COHERE, RERANK_06B, RERANK_4B, Search
     from slim.eval.search_test import load_pages
 
     c = CFG | {"k": k}
+    api = search_setup == "api"  # D73: Gemini + Cohere over their APIs, no local reranker
     acfg = adapter_dir / "adapter" / "adapter_config.json"
     if acfg.exists():
         base = json.loads(acfg.read_text()).get("base_model_name_or_path") or RERANK_4B
         merged = adapter_dir / "merged"  # the 4B (D52) or the 0.6B (D70), LoRA merged
     else:  # no adapter: the untrained reranker as published (D72 end-to-end)
         base = merged = RERANK_06B
-    if acfg.exists() and not (merged / "config.json").exists():
+    if api:
+        base = merged = COHERE
+    if not api and acfg.exists() and not (merged / "config.json").exists():
         merge_reranker(base, str(adapter_dir / "adapter"), merged)
         commit()
     mem = "--gpu-memory-utilization"
-    rr = serve([str(merged), "--served-model-name", "reranker", "--runner", "pooling",
-                "--max-model-len", "2048", mem, str(c["rr_mem"])], RR_PORT)  # fmt: skip
+    rr = None if api else serve([str(merged), "--served-model-name", "reranker",
+                                 "--runner", "pooling", "--max-model-len", "2048", mem,
+                                 str(c["rr_mem"])], RR_PORT)  # fmt: skip
     srv = serve([*MODELS[model], "--served-model-name", "policy",
                  "--max-model-len", str(c["max_len"]), mem, str(c["gpu_mem"]),
                  "--enable-auto-tool-choice",
@@ -136,15 +140,16 @@ def job(
     emb, first_k = SEARCHES[search_setup]
     search = Search(base, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
                     first_k=first_k)  # fmt: skip
-    for pid in search.text:  # cut every page once, before threads share the tokenizer
+    for pid in [] if api else search.text:  # cut every page once, before threads share it
         search.cut(pid)
     lock, cache, spent = threading.Lock(), {}, []
 
     def safe_search(f, q, k):  # same query twice -> cached result
         if (f, q, k) not in cache:
             t = time.time()
+            qvec = search.embed(q) if api else None  # an API call: outside the lock
             with lock:  # shared query embedder and BM25 indexes
-                cands = search.first_stage(f, q)
+                cands = search.first_stage(f, q, qvec)
             cache[f, q, k] = search.rerank(q, cands)[:k]  # vLLM batches concurrent calls
             spent.append(time.time() - t)
         return cache[f, q, k]
@@ -219,7 +224,8 @@ def job(
                   f"search {avg:.1f}s avg", flush=True)  # fmt: skip
     faulthandler.cancel_dump_traceback_later()
     srv.terminate()
-    rr.terminate()
+    if rr:
+        rr.terminate()
     return recs
 
 

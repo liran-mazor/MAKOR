@@ -28,7 +28,10 @@ RERANK_06B = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
 EMBEDDERS = {  # name -> (query model, page-vector dir)
     "ft-b": (str(PROC / "embed_model/ft-b/model"), PROC / "search_test/embed_out/ft-b/dev"),
     "bgem3": ("BAAI/bge-m3", PROC / "search_test/bgem3"),
+    # D73 commercial arm: page vectors from Gemini's API (slim.eval.industry embed_dev), query live
+    "gemini": ("api:gemini-embedding-2", PROC / "search_test/embed_out/gemini-embedding-2/dev"),
 }
+COHERE = "cohere:rerank-v5.0-pro"  # D73 commercial arm: Cohere's API reranks the top 20
 FIRST_K, DEPTH, RRF_C, MAX_LEN = 20, 100, 60, 2048  # top 20 fused (D67; was 50); 2,048 as trained
 TASK = (
     "Given a question about a Hebrew financial report, retrieve the report page that "
@@ -74,6 +77,11 @@ class Search:
         return [ids[i] for i in np.asarray(res)[0]]
 
     def embed(self, query: str) -> np.ndarray:
+        if self.embed_model.startswith("api:"):  # Gemini, RETRIEVAL_QUERY (as in D65's benchmark)
+            from slim.eval.industry import _gemini
+
+            v = np.array(_gemini(self.embed_model[4:], [query], True)[0], dtype=np.float32)
+            return v / np.linalg.norm(v)
         if self._emb is None:
             from sentence_transformers import SentenceTransformer
 
@@ -123,6 +131,8 @@ class Search:
         self, query: str, pids: list[str], bs: int = 8, docs: dict[str, str] | None = None
     ) -> list[tuple[str, float]]:
         """`docs`: page texts that replace the stored ones (edited pages in the cell-edit test)."""
+        if self.reranker == COHERE:
+            return self._cohere(query, pids, docs or {})
         import torch
 
         if self._rr is None:
@@ -148,6 +158,18 @@ class Search:
                 ).to(dev)
                 scores += m(**x).logits.float().view(-1).tolist()
         return sorted(zip(pids, scores, strict=True), key=lambda z: -z[1])
+
+    def _cohere(self, query: str, pids: list[str], docs: dict) -> list[tuple[str, float]]:
+        """Full page text, Cohere truncates; same call as D65's industry benchmark."""
+        import os
+
+        from slim.eval.industry import _post
+
+        key = {"Authorization": f"Bearer {os.environ['COHERE_API_PROD_KEY']}"}
+        body = {"model": COHERE.split(":", 1)[1], "query": query, "top_n": len(pids),
+                "documents": [docs.get(p, self.text[p]) for p in pids]}  # fmt: skip
+        res = _post("https://api.cohere.com/v2/rerank", body, key)["results"]
+        return [(pids[r["index"]], r["relevance_score"]) for r in res]
 
     def cut(self, pid: str, text: str | None = None) -> str:
         """Trim the page, never the prompt end. Cached for stored pages; `text` overrides."""

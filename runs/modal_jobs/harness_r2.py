@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "src"))  # harness_job imports only the stdlib at 
 from slim.eval.harness_job import CFG, VLLM, ctx_labels, job  # noqa: E402
 
 R = "/root/data/processed"
+GEM = PROC / "search_test/embed_out/gemini-embedding-2/dev"  # D73 API arm (industry embed_dev)
 LABELS = PROC / "page_labels_ctx.csv"  # only filings with context lines (phoenixfin: pending)
 if modal.is_local():
     ctx_labels(PROC, LABELS)
@@ -36,6 +37,7 @@ image = (
     )
     .add_local_dir(PROC / "search_test/embed_out/ft-b/dev", f"{R}/search_test/embed_out/ft-b/dev")
     .add_local_dir(PROC / "embed_model/ft-b/model", f"{R}/embed_model/ft-b/model")
+    .add_local_dir(GEM, f"{R}/search_test/embed_out/gemini-embedding-2/dev")
     .add_local_dir(PROC / "vision" / "md", f"{R}/vision/md")
     .add_local_dir(PROC / "pages", f"{R}/pages")
     .add_local_dir(PROC / "cell_edit", f"{R}/cell_edit")  # D60 edits, for the celledit variant
@@ -46,29 +48,29 @@ hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
 runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
 
 
-@app.function(
-    image=image,
-    gpu="L40S",
-    timeout=12 * 3600,
-    volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol},
-)
-def run(
-    adapter: str,
-    variants: list[str],
-    tag: str,
-    smoke=0,
-    model="qwen",
-    k=1,
-    segment="single",
-    sampling=False,
-    search="r3",
-) -> list[dict]:
+def _run(adapter, variants, tag, smoke=0, model="qwen", k=1, segment="single", sampling=False,
+         search="r3") -> list[dict]:  # fmt: skip
     from slim.eval import embed_pages
 
-    embed_pages.main("ft-b" if search == "r3" else "bgem3")  # pages added since encoding (D69)
+    if search != "api":  # pages added since encoding (D69); the API arm's vectors are complete
+        embed_pages.main("ft-b" if search == "r3" else "bgem3")
     out = Path(f"/runs/harness-r2/{tag}")
     return job(Path(f"/runs/{adapter}"), out, variants, smoke, model, k, segment,
                commit=runs_vol.commit, sampling=sampling, search_setup=search)  # fmt: skip
+
+
+FN = dict(image=image, gpu="L40S", timeout=12 * 3600,
+          volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol})  # fmt: skip
+
+
+@app.function(**FN)
+def run(*a) -> list[dict]:
+    return _run(*a)
+
+
+@app.function(**FN, secrets=[modal.Secret.from_name("makor-api")])  # D73: keys Liran stored
+def run_api(*a) -> list[dict]:  # GEMINI_API_KEY and COHERE_API_PROD_KEY, never in a file
+    return _run(*a)
 
 
 @app.local_entrypoint()
@@ -88,7 +90,8 @@ def main(
     tag += "-samp" if sampling else ""  # D66: model-card sampling per mode
     tag += "" if variants == "base" else "-" + variants.replace(",", "+")  # parallel jobs differ
     tag += f"-{search}-{adapter.replace('/', '_')}"  # D73: one run per search stack
-    recs = run.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling, search)
+    fn = run_api if search == "api" else run
+    recs = fn.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling, search)
     out = PROC / "harness" / f"r2-{tag}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as f:

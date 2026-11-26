@@ -113,6 +113,31 @@ def embed(model: str) -> None:
     print(f"{model}: {len(qs)} questions, {len(held)} pages, {time.time() - t0:.0f} s")
 
 
+def embed_dev(model: str = "gemini-embedding-2") -> None:
+    """D73: every searchable dev page (load_pages(True), the text MAKOR-Embed's dev vectors use)
+    for the commercial end-to-end arm. Resumable: saves every 400 pages."""
+    from slim.eval.search_test import load_pages
+
+    load_env()
+    rows = [(pid, t) for v in load_pages(True).values() for pid, t in v]
+    d = OUT / model / "dev"
+    d.mkdir(parents=True, exist_ok=True)
+    part = d / "partial.json"
+    done = json.loads(part.read_text()) if part.exists() else {}
+    todo = [(p, t) for p, t in rows if p not in done]
+    for i in range(0, len(todo), 400):
+        chunk = todo[i : i + 400]
+        for (pid, _), v in zip(chunk, _gemini(model, [t for _, t in chunk], False), strict=True):
+            done[pid] = v
+        part.write_text(json.dumps(done))
+    P = np.array([done[p] for p, _ in rows], dtype=np.float32)
+    P /= np.linalg.norm(P, axis=1, keepdims=True)
+    np.save(d / "pages_ctx.npy", P)
+    (d / "ids.json").write_text(json.dumps([p for p, _ in rows]))
+    part.unlink()
+    print(f"{model}: {len(rows)} dev pages")
+
+
 def rerank(model: str) -> None:
     load_env()
     union = json.loads((GRID / "union_cands.json").read_text(encoding="utf-8"))
@@ -206,4 +231,5 @@ def report() -> None:
 
 
 if __name__ == "__main__":
-    {"embed": embed, "rerank": rerank, "report": report}[sys.argv[1]](*sys.argv[2:])
+    cmds = {"embed": embed, "embed_dev": embed_dev, "rerank": rerank, "report": report}
+    cmds[sys.argv[1]](*sys.argv[2:])
