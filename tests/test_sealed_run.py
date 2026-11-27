@@ -77,3 +77,18 @@ def test_arms_rebuild_hybrid_and_reranked_lists(tmp_path):
     assert A["hyb:ft-b"]["q1"] == ["p2", "p1", "p3"]
     assert A["06b-s0@20:hyb:ft-b"]["q1"] == ["p3", "p2", "p1"]
     assert "zerank-2@20:hyb:ft-b" not in A  # it did not score every page of the list
+
+
+def test_unit_free_gold_takes_any_scale_or_percent():
+    from slim.eval.harness import ANY_UNIT, same_value
+
+    assert same_value(40651.0, 'אלפי ש"ח', 40.651, ANY_UNIT)
+    assert same_value(0.1234, "", 12.34, ANY_UNIT) and same_value(12.34, "%", 0.1234, ANY_UNIT)
+    assert not same_value(41.5, "", 40.651, ANY_UNIT)
+    assert not same_value(40651.0, "", 40.651, "")  # a stated gold unit keeps the old rule
+
+
+def test_dev_split_loaders_unchanged():
+    from slim.eval import harness as h
+
+    assert h.dev_set() == h.dev_set(h.DEV) and h.cross_set() == h.cross_set(h.CROSS)

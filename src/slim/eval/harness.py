@@ -260,6 +260,7 @@ def same_amount(v: float, unit, g: float, gold_unit) -> bool:
     return a is not None and b is not None and abs(v * a - g * b) <= TOL * abs(g * b)
 
 
+ANY_UNIT = "<any>"  # gold written without a unit (D77): scale-free match
 RATIO = ("יחס", "מכפיל", "פי ", "×")  # a plain ratio, as gold units and answers name it
 
 
@@ -268,6 +269,9 @@ def same_value(v: float | None, unit, g: float, gold_unit) -> bool:
     (230.77 % == 2.31 יחס) and back. The number as written also counts, as before."""
     if v is None:
         return False
+    if gold_unit == ANY_UNIT:  # D77's 491 carry no unit: any money scale, or percent vs ratio
+        fs = (1, 1e3, 1e-3, 1e6, 1e-6, 1e9, 1e-9, 100, 0.01)
+        return any(abs(v * f - g) <= TOL * abs(g) for f in fs)
     u, gu = str(unit or ""), str(gold_unit or "")
     vs = [v]
     if "%" in u and any(w in gu for w in RATIO):
@@ -546,10 +550,10 @@ def openai_chat(base_url: str, model: str, **extra) -> Chat:
     return chat
 
 
-def dev_set() -> list[dict]:
-    """All 60 slice dev questions, unanswerable ones included."""
+def dev_set(path: Path = DEV) -> list[dict]:
+    """All 60 slice dev questions, unanswerable ones included (or another file of that form)."""
     out = []
-    for r in csv.DictReader(DEV.open(encoding="utf-8-sig")):
+    for r in csv.DictReader(path.open(encoding="utf-8-sig")):
         stem = r["file"].removesuffix(".pdf")
         gold = {int(r[c]) for c in ("page_1", "page_2") if r[c].strip()}
         vals = [r[c] for c in ("value_1", "value_2") if r[c].strip()]
@@ -560,11 +564,11 @@ def dev_set() -> list[dict]:
 CROSS = DEV.parent / "dev_cross_company.csv"
 
 
-def cross_set() -> list[dict]:
+def cross_set(path: Path = CROSS) -> list[dict]:
     """The 15 cross_company dev questions (D63, D64): one cell from each of five filings. The
     gold company (max/min) and order (rank) come from the cited values in one money scale."""
     out = []
-    for r in csv.DictReader(CROSS.open(encoding="utf-8-sig")):
+    for r in csv.DictReader(path.open(encoding="utf-8-sig")):
         ks = range(1, 6)
         stems = [r[f"file_{k}"].removesuffix(".pdf") for k in ks]
         first = [r[f"page_{k}"].split("|") for k in ks]
@@ -578,6 +582,26 @@ def cross_set() -> list[dict]:
         q |= {"ranking": [stems[i] for i in by], "pick": stems[by[0 if r["type"] == "max" else -1]]}
         out.append(q)
     return out
+
+
+SEALED = PROC / "test"
+
+
+def sealed_set() -> list[dict]:
+    """D75/D77 end-to-end on the sealed test: D71's single-report questions plus D77's 491
+    (search questions with a computed answer; no unit, so `same_value` takes any scale)."""
+    out = dev_set(SEALED / "test_questions.csv")
+    for line in (SEALED / "search_questions.jsonl").open(encoding="utf-8"):
+        r = json.loads(line)
+        gold = {int(p.rsplit("_p", 1)[1]) for p in r["positives"]}
+        out.append({"id": r["id"], "question": r["question"], "type": "computed", "set": "d77",
+                    "filing": r["filing"], "file": f"{r['filing']}.pdf", "answer": r["answer"],
+                    "unit": ANY_UNIT, "gold_pages": gold, "values": r["values"]})  # fmt: skip
+    return out
+
+
+def sealed_cross() -> list[dict]:
+    return cross_set(SEALED / "test_cross_company.csv")
 
 
 def summary(path: Path) -> None:

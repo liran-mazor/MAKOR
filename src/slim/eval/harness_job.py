@@ -106,6 +106,7 @@ def job(
     commit=lambda: None,
     sampling=True,  # D66: model-card sampling is frozen
     search_setup="r3",  # D67; "r2" = round 2's search (BGE-M3, reranker reads 50)
+    split="dev",  # "sealed": the D75/D77 sealed run (D71's 220 + D77's 491)
 ) -> list[dict]:
     """adapter_dir holds adapter/ (and merged/ once built); per-variant JSONL goes to out_dir."""
     import threading
@@ -113,7 +114,7 @@ def job(
 
     from slim.eval import harness as h
     from slim.eval.search_report import COHERE, RERANK_06B, RERANK_4B, Search
-    from slim.eval.search_test import load_pages
+    from slim.eval.search_test import PROC, load_pages
 
     c = CFG | {"k": k}
     api = search_setup == "api"  # D73: Gemini + Cohere over their APIs, no local reranker
@@ -139,7 +140,7 @@ def job(
                 POLICY_PORT)  # fmt: skip
     emb, first_k = SEARCHES[search_setup]
     search = Search(base, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
-                    first_k=first_k)  # fmt: skip
+                    first_k=first_k, sealed=split == "sealed")  # fmt: skip
     for pid in [] if api else search.text:  # cut every page once, before threads share it
         search.cut(pid)
     lock, cache, spent, searchlog = threading.Lock(), {}, [], []
@@ -172,9 +173,13 @@ def job(
                 cache[f, q] = search.first_stage(f, q)
         return cache[f, q]
 
-    text = {pid: t for v in load_pages(False).values() for pid, t in v}
+    root = PROC / "test" if split == "sealed" else PROC
+    text = {pid: t for v in load_pages(False, root).values() for pid, t in v}
     snip = {pid: t[: h.SNIPPET].replace("\n", " ") for pid, t in search.text.items()}
-    qs = {"single": h.dev_set(), "cross": h.cross_set(), "all": h.dev_set() + h.cross_set()}
+    sealed = split == "sealed"
+    one = h.sealed_set() if sealed else h.dev_set()
+    cross = h.sealed_cross() if sealed else h.cross_set()
+    qs = {"single": one, "cross": cross, "all": one + cross}
     qs = qs[segment][:smoke] if smoke else qs[segment]  # D64: cross = several reports each
     ids = {q["id"] for q in qs}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -256,9 +261,11 @@ def main() -> None:
     p.add_argument("--segment", default="single")
     p.add_argument("--sampling", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--search", default="r3", choices=SEARCHES)
+    p.add_argument("--split", default="dev", choices=("dev", "sealed"))
     a = p.parse_args()
     recs = job(a.adapter_dir, a.out.with_suffix(""), a.variants.split(","), a.smoke, a.model,
-               a.k, a.segment, sampling=a.sampling, search_setup=a.search)  # fmt: skip
+               a.k, a.segment, sampling=a.sampling, search_setup=a.search,
+               split=a.split)  # fmt: skip
     with a.out.open("w", encoding="utf-8") as f:
         for r in recs:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")

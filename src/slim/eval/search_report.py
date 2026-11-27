@@ -31,6 +31,11 @@ EMBEDDERS = {  # name -> (query model, page-vector dir)
     # D73 commercial arm: page vectors from Gemini's API (slim.eval.industry embed_dev), query live
     "gemini": ("api:gemini-embedding-2", PROC / "search_test/embed_out/gemini-embedding-2/dev"),
 }
+SEALED_VECS = {  # sealed page vectors: open embedders by embed_pages, Gemini by sealed_run api
+    "ft-b": PROC / "test/sealed_run/agent_vectors/ft-b",
+    "bgem3": PROC / "test/sealed_run/agent_vectors/bgem3",
+    "gemini": PROC / "test/sealed_run/vectors/gemini-embedding-2",
+}
 COHERE = "cohere:rerank-v5.0-pro"  # D73 commercial arm: Cohere's API reranks the top 20
 FIRST_K, DEPTH, RRF_C, MAX_LEN = 20, 100, 60, 2048  # top 20 fused (D67; was 50); 2,048 as trained
 TASK = (
@@ -53,13 +58,16 @@ class Search:
         rerank_url: str | None = None,  # a vLLM server with the (merged) reranker; local if None
         embed: str = "ft-b",
         first_k: int = FIRST_K,  # pages the reranker reads
+        sealed: bool = False,  # D75/D77: the sealed test reports and their own page vectors
     ):
-        self.pages = load_pages(True)
+        self.pages = load_pages(True, PROC / "test" if sealed else PROC)
         self.text = {pid: t for v in self.pages.values() for pid, t in v}
         self.embed_model, d = EMBEDDERS[embed]
+        d = SEALED_VECS[embed] if sealed else d
         self.first_k = first_k
         self.vec_ids = json.loads((d / "ids.json").read_text())
-        self.vecs = np.load(d / "pages_ctx.npy").astype(np.float32)
+        f = d / "pages_ctx.npy"
+        self.vecs = np.load(f if f.exists() else d / "pages.npy").astype(np.float32)
         self.reranker, self.adapter, self.rerank_url = reranker, adapter, rerank_url
         self._bm25, self._emb, self._rr, self._cuts = {}, None, None, {}
 

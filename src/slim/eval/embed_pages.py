@@ -10,19 +10,24 @@ import json
 
 import numpy as np
 
-from slim.eval.search_report import EMBEDDERS
-from slim.eval.search_test import load_pages
+from slim.eval.search_report import EMBEDDERS, SEALED_VECS
+from slim.eval.search_test import PROC, load_pages
 
 
-def main(embed: str = "ft-b") -> None:
+def main(embed: str = "ft-b", sealed: bool = False) -> None:
+    """sealed: the sealed test reports (D75), into their own folder, encoded from scratch."""
     import torch
     from sentence_transformers import SentenceTransformer
 
     model, d = EMBEDDERS[embed]
-    ids = json.loads((d / "ids.json").read_text())
-    vecs = np.load(d / "pages_ctx.npy")
+    d = SEALED_VECS[embed] if sealed else d
+    d.mkdir(parents=True, exist_ok=True)
+    new_dir = not (d / "ids.json").exists()
+    ids = [] if new_dir else json.loads((d / "ids.json").read_text())
+    vecs = np.zeros((0, 1024), np.float32) if new_dir else np.load(d / "pages_ctx.npy")
     have = set(ids)
-    rows = [(pid, t) for v in load_pages(True).values() for pid, t in v if pid not in have]
+    pages = load_pages(True, PROC / "test" if sealed else PROC)
+    rows = [(pid, t) for v in pages.values() for pid, t in v if pid not in have]
     print(f"{len(ids)} pages encoded, {len(rows)} to add", flush=True)
     if not rows:
         return
@@ -43,4 +48,4 @@ def main(embed: str = "ft-b") -> None:
 if __name__ == "__main__":
     import sys
 
-    main(*sys.argv[1:])  # embedder name: ft-b (default) or bgem3
+    main(*sys.argv[1:2], sealed="--sealed" in sys.argv)  # embedder: ft-b (default) or bgem3

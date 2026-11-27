@@ -5,6 +5,7 @@
 # (MAKOR); the adapter must be on the slim-rerank-runs volume. Modal runs every container in
 # gVisor, which stands in for the nsjail outer wall that RunPod pods would not start (2026-11-26).
 import json
+import os
 import subprocess
 import sys
 import time
@@ -43,20 +44,31 @@ image = (
     .add_local_dir(PROC / "cell_edit", f"{R}/cell_edit")  # D60 edits, for the celledit variant
     .add_local_dir(ROOT / "src" / "slim", "/root/src/slim")
 )
+# D75/D77 sealed run: MAKOR_SPLIT=sealed at launch adds the sealed reports and questions (never
+# otherwise uploaded) and the Gemini page vectors from `slim.eval.sealed_run api sealed`.
+SEALED = os.environ.get("MAKOR_SPLIT") == "sealed"
+if SEALED:
+    T, TR = PROC / "test", f"{R}/test"
+    for f in ("page_labels.csv", "context_lines.jsonl", "test_questions.csv",
+              "test_cross_company.csv", "search_questions.jsonl"):  # fmt: skip
+        image = image.add_local_file(T / f, f"{TR}/{f}")
+    for d in ("pages", "vision/md", "sealed_run/vectors/gemini-embedding-2"):
+        image = image.add_local_dir(T / d, f"{TR}/{d}")
 app = modal.App("makor-harness-r2")
 hf_cache = modal.Volume.from_name("hf-cache", create_if_missing=True)
 runs_vol = modal.Volume.from_name("slim-rerank-runs", create_if_missing=True)
 
 
 def _run(adapter, variants, tag, smoke=0, model="qwen", k=1, segment="single", sampling=False,
-         search="r3") -> list[dict]:  # fmt: skip
+         search="r3", split="dev") -> list[dict]:  # fmt: skip
     from slim.eval import embed_pages
 
     if search != "api":  # pages added since encoding (D69); the API arm's vectors are complete
-        embed_pages.main("ft-b" if search == "r3" else "bgem3")
+        embed_pages.main("ft-b" if search == "r3" else "bgem3", sealed=split == "sealed")
     out = Path(f"/runs/harness-r2/{tag}")
     return job(Path(f"/runs/{adapter}"), out, variants, smoke, model, k, segment,
-               commit=runs_vol.commit, sampling=sampling, search_setup=search)  # fmt: skip
+               commit=runs_vol.commit, sampling=sampling, search_setup=search,
+               split=split)  # fmt: skip
 
 
 FN = dict(image=image, gpu="L40S", timeout=12 * 3600,
@@ -83,16 +95,20 @@ def main(
     segment: str = "single",
     sampling: bool = False,
     search: str = "r3",
+    split: str = "dev",
 ):
+    assert (split == "sealed") == SEALED, "set MAKOR_SPLIT=sealed for --split sealed, only then"
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
     tag = f"{time.strftime('%Y%m%d-%H%M')}-{sha.stdout.strip()}-{model}"
     tag += ("" if segment == "single" else f"-{segment}") + ("-smoke" if smoke else "")
     tag += "-samp" if sampling else ""  # D66: model-card sampling per mode
     tag += "" if variants == "base" else "-" + variants.replace(",", "+")  # parallel jobs differ
     tag += f"-{search}-{adapter.replace('/', '_')}"  # D73: one run per search stack
+    tag += "-SEALED" if split == "sealed" else ""
     fn = run_api if search == "api" else run
-    recs = fn.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling, search)
-    out = PROC / "harness" / f"r2-{tag}.jsonl"
+    recs = fn.remote(adapter, variants.split(","), tag, smoke, model, k, segment, sampling, search,
+                     split)  # fmt: skip
+    out = PROC / ("test/harness" if split == "sealed" else "harness") / f"r2-{tag}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as f:
         for r in recs:
