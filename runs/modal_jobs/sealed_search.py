@@ -107,6 +107,11 @@ def m3(corpus: list[dict], qs: list[dict]) -> dict:
 
 @app.function(image=image, gpu="L40S", timeout=8 * 3600, volumes=VOLS)
 def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool) -> dict:
+    import gc
+    import os
+
+    # Jina reads 50 pages in one pass; without this the L40S runs out of memory on fragmentation
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
     import bm25s
     import numpy as np
     import torch
@@ -246,7 +251,8 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
             ms[name][q["id"]], n[name][q["id"]] = round(1000 * (time.time() - t0), 1), len(pids)
             if i % 100 == 0:
                 print(name, i, len(qs), flush=True)
-        del model
+        del model, score  # the score closure holds the model too
+        gc.collect()
         torch.cuda.empty_cache()
     import peft
     import sentence_transformers
