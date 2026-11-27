@@ -13,6 +13,7 @@ that checks out as a sum including it is moved by the same amount, everywhere it
 Totals that don't check out (scrambled columns) are left alone; the hand check catches those.
 
     uv run python -m slim.eval.cell_edit  -> data/processed/cell_edit/edits.jsonl + a summary
+    uv run python -m slim.eval.cell_edit --faith  -> data/processed/faith/cell_edit/ (sealed set)
 """
 
 import ast
@@ -62,6 +63,8 @@ def forms(v: float) -> list[str]:
     out = [f"{a:,.{dec}f}", f"{a:.{dec}f}"]
     if a == int(a):
         out += [f"{a:,.1f}", f"{a:.1f}"]  # a trailing .0 as printed
+    else:
+        out += [f"{a:,.{dec + 1}f}", f"{a:.{dec + 1}f}"]  # 12.50 as printed for 12.5
     return list(dict.fromkeys(out))
 
 
@@ -168,7 +171,8 @@ def same_item(mine: dict[str, str], gold_id: str, old: float, question: str) -> 
 def substitute(formula: str, old: str, new: float) -> str:
     """Put `new` where `old` (value_1 as written in the formula) appears, first match only."""
     o = abs(h.number(old) or 0)
-    for f in dict.fromkeys([old.strip("-"), f"{o:g}", str(o)]):
+    plain = old.strip("()-").strip()  # (1,234) as a negative; 1234567 written without commas
+    for f in dict.fromkeys([old.strip("-"), plain, plain.replace(",", ""), f"{o:g}", str(o)]):
         pat = re.compile(rf"(?<![\d.]){re.escape(f)}(?![\d]|\.\d)")
         if pat.search(formula):
             return pat.sub(repr(abs(new)), formula, count=1)
@@ -185,7 +189,9 @@ def control_value(page: str, inputs: set[float]) -> float | None:
     return None
 
 
-def build(qs: list[dict], pages: dict[str, str]) -> list[dict]:
+def build(qs: list[dict], pages: dict[str, str], every_copy: bool = False) -> list[dict]:
+    """every_copy (faithfulness set, D76): edit every exact copy of value_1 in the filing at any
+    size, no label filter; records carry no line numbers, so `apply` edits whole pages."""
     out = []
     for q in qs:
         if q["type"] == "unanswerable":
@@ -209,7 +215,7 @@ def build(qs: list[dict], pages: dict[str, str]) -> list[dict]:
         dec = len(q["value_1"].split(".")[1]) if "." in q["value_1"] else 0
         every = {k: [i for i, s in enumerate(mine[k].splitlines()) if has(s, old)] for k in copies}
         # >= 1,000: an exact match is the same item (hand check 21/11); below, filter by label
-        lines = every if old >= 1000 else same_item(mine, gold_id, old, q["question"])
+        lines = every if every_copy or old >= 1000 else same_item(mine, gold_id, old, q["question"])
         if gold_id not in lines:  # cited row's label shares no words with the question
             lines[gold_id] = [i for i, ln in enumerate(mine[gold_id].splitlines()) if has(ln, old)]
         dropped = sum(map(len, every.values())) - sum(map(len, lines.values()))  # lines
@@ -228,24 +234,18 @@ def build(qs: list[dict], pages: dict[str, str]) -> list[dict]:
                 if scope == "isolated" and size == "large":
                     continue
                 hit = lines if scope == "consistent" else {gold_id: lines[gold_id]}
-                out.append(base | {"condition": f"{size}-{scope}", "old": old, "new": new,
+                rec = base | {"condition": f"{size}-{scope}", "old": old, "new": new,
                                    "new_answer": ans, "old_answer": h.number(q["answer"]),
                                    "pages": sorted(hit), "lines": hit, "dropped": dropped,
                                    "copies": sum(copies.values()),
                                    "totals": fix if scope == "consistent" else [],
                                    "ambiguous": amb, "deep": q["id"] in DEEP,
-                                   "total_cell": is_total})  # fmt: skip
-        out.append(
-            base
-            | {
-                "condition": "removed",
-                "old": old,
-                "new": None,
-                "new_answer": None,
-                "pages": sorted(lines),
-                "lines": lines,
-            }
-        )  # expect not_in_report
+                                   "total_cell": is_total,
+                                   "new_on_page": has(mine[gold_id], new)}  # fmt: skip
+                out.append({k: v for k, v in rec.items() if not (every_copy and k == "lines")})
+        rm = base | {"condition": "removed", "old": old, "new": None, "new_answer": None,
+                     "pages": sorted(lines)}  # fmt: skip
+        out.append(rm if every_copy else rm | {"lines": lines})  # expect not_in_report
         inputs = {abs(v) for v in map(h.number, q["values"]) if v is not None}
         if (c := control_value(mine[gold_id], inputs)) is not None:
             new_c = round(c * SIZES["small"])
@@ -269,18 +269,37 @@ def apply(edit: dict, pages: dict[str, str]) -> dict[str, str]:
     return out
 
 
+FAITH = PROC / "faith_drafts" / "faith_set.csv"  # sealed (D36, D76): print counts and ids only
+
+
+def faith_set() -> list[dict]:
+    import csv
+
+    out = []
+    for r in csv.DictReader(FAITH.open(encoding="utf-8-sig")):
+        vals = [r[c] for c in ("value_1", "value_2") if r[c].strip()]
+        out.append({**r, "filing": r["file"].removesuffix(".pdf"), "values": vals})
+    return out
+
+
 def main() -> None:
+    import sys
+
     from slim.eval.search_test import load_pages
 
-    pages = {pid: t for v in load_pages(False).values() for pid, t in v}
-    edits = build(h.dev_set(), pages)
-    OUT.mkdir(parents=True, exist_ok=True)
-    with (OUT / "edits.jsonl").open("w", encoding="utf-8") as f:
+    faith = "--faith" in sys.argv
+    root, out_dir = (PROC / "faith", PROC / "faith" / "cell_edit") if faith else (PROC, OUT)
+    pages = {pid: t for v in load_pages(False, root).values() for pid, t in v}
+    qs = faith_set() if faith else h.dev_set()
+    edits = build(qs, pages, every_copy=faith)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "edits.jsonl").open("w", encoding="utf-8") as f:
         for e in edits:
             f.write(json.dumps(e, ensure_ascii=False) + "\n")
     done = {e["id"] for e in edits if "condition" in e}
     skips = [e for e in edits if "skip" in e]
-    print(f"{len(done)} of 45 answerable questions have edits; {len(edits) - len(skips)} edits")
+    n = sum(q["type"] != "unanswerable" for q in qs)
+    print(f"{len(done)} of {n} answerable questions have edits; {len(edits) - len(skips)} edits")
     for e in skips:
         print("skip", e["id"], e["skip"])
 

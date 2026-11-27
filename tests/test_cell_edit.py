@@ -47,3 +47,12 @@ def test_same_item_skips_unrelated_rows():
     out = apply({"old": 450, "new": 518, "pages": ["g"], "lines": lines}, pages)
     assert out["g"] == "| 518 | הוצאות בגין הפסדי אשראי |\n| 450 | דיבידנד |"
     assert same_item({"g": gold, "t": other}, "g", 450, "הוצאות בגין הפסדי אשראי")["t"] == [0]
+
+
+def test_substitute_large_and_bracketed():
+    assert substitute("1234567 / 2 × 100", "1,234,567", 1.0) == "1.0 / 2 × 100"
+    assert substitute("1,234 − 50", "(1,234)", 2.0) == "2.0 − 50"
+
+
+def test_edit_text_trailing_zero():
+    assert edit_text("| 12.50 | x |", 12.5, 14.0)[1] == 1
