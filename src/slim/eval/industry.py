@@ -101,6 +101,18 @@ def _openai(model: str, texts: list[str], query: bool) -> list[list[float]]:
     return out
 
 
+def _voyage(model: str, texts: list[str], query: bool) -> list[list[float]]:
+    """Voyage (D77 addition): query/document input types, the API truncates long pages."""
+    key = {"Authorization": f"Bearer {os.environ['VOYAGE_API_KEY']}"}
+    out = []
+    for i in range(0, len(texts), 32):  # 32 pages stay under voyage-4-large's 120K per call
+        body = {"model": model, "input": texts[i : i + 32], "truncation": True,
+                "input_type": "query" if query else "document"}  # fmt: skip
+        res = _post("https://api.voyageai.com/v1/embeddings", body, key)["data"]
+        out += [e["embedding"] for e in sorted(res, key=lambda e: e["index"])]
+    return out
+
+
 def embed(model: str) -> None:
     load_env()
     qs = held_questions()

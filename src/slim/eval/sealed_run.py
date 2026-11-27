@@ -11,7 +11,7 @@ and per-question timings per stage, so any later metric is computed offline with
     uv run python -m slim.eval.sealed_run prep SPLIT     # corpus.jsonl, questions.jsonl
     uv run python -m slim.eval.sealed_run api SPLIT      # Gemini / Cohere / OpenAI lists
     uvx modal run runs/modal_jobs/sealed_search.py --split SPLIT   # open models, all scores
-    uv run python -m slim.eval.sealed_run cohere SPLIT   # Cohere rerank on the candidate union
+    uv run python -m slim.eval.sealed_run rerank_api SPLIT cohere   # and: ... voyage
     uv run python -m slim.eval.sealed_run report SPLIT   # metrics and CIs -> report.json
     uv run --extra track python -m slim.eval.sealed_run wandb SPLIT
 Agent-query replay (D77), after the end-to-end run, on the split SPLIT-replay:
@@ -53,8 +53,11 @@ RRF_C = 60
 UNION_K = 50  # every reranker reads up to the top 50 (D77: the reranker also on the top 50)
 STACK_LISTS = ("bgem3", "ft-b", "ft-b.14", "ft-b.15", "gemini")  # hybrids the 0.6B reranks
 API_EMBED = {"gemini": "gemini-embedding-2", "cohere-embed": "embed-v5.0-pro",
-             "openai": "text-embedding-3-large"}  # fmt: skip
-COHERE_RR = "rerank-v5.0-pro"
+             "openai": "text-embedding-3-large", "voyage": "voyage-4-large"}  # fmt: skip
+API_RR = {  # API rerankers on MAKOR-Embed's and Gemini's top 50 (Voyage: D77 addition)
+    "cohere": ("rerank-v5.0-pro", "https://api.cohere.com/v2/rerank", "COHERE_API_PROD_KEY"),
+    "voyage": ("rerank-3", "https://api.voyageai.com/v1/rerank", "VOYAGE_API_KEY"),
+}
 E2E = {  # D73 / D75 end-to-end stacks: (hybrid list, reranker), reranker reads 20
     "untrained": ("bgem3", "06b-base"),
     "makor": ("ft-b", "06b-s0"),
@@ -212,7 +215,9 @@ def api(split: str) -> None:
     models = ("gemini",) if split.endswith("-replay") else tuple(API_EMBED)
     for name in models:
         model = API_EMBED[name]
-        fn = ind._gemini if name == "gemini" else ind._openai if name == "openai" else ind._cohere
+        fn = {"gemini": ind._gemini, "openai": ind._openai, "voyage": ind._voyage}.get(
+            name, ind._cohere
+        )
         vd = vec / model
         vd.mkdir(parents=True, exist_ok=True)
         part = vd / "partial.json"
@@ -244,9 +249,9 @@ def api(split: str) -> None:
     (d / "timing-api.json").write_text(json.dumps(timing, indent=1))
 
 
-def cohere(split: str) -> None:
-    """Cohere rerank-v5.0-pro (D75, full page text) on each question's Cohere candidate set
-    (written by the Modal job): one call per question, timed, scores for every page."""
+def rerank_api(split: str, vendor: str = "cohere") -> None:
+    """Cohere rerank-v5.0-pro (D75) or Voyage rerank-3 (D77), full page text, on each
+    question's candidate set (written by the Modal job): one call per question, timed."""
     import os
     from concurrent.futures import ThreadPoolExecutor
 
@@ -257,16 +262,21 @@ def cohere(split: str) -> None:
     d = out_dir(split)
     text = {r["page_id"]: r["text"] for r in _jl(d / "corpus.jsonl")}
     qtext = {q["id"]: q["question"] for q in _jl(d / "questions.jsonl")}
-    cands = _load(d / "cands.json.gz")["cohere"]
-    path = d / "rerank-cohere.json.gz"
+    model, url, env = API_RR[vendor]
+    cands = _load(d / "cands.json.gz")[vendor]
+    path = d / f"rerank-{vendor}.json.gz"
     out = _load(path) if path.exists() else {"scores": {}, "ms": {}}
-    key = {"Authorization": f"Bearer {os.environ['COHERE_API_PROD_KEY']}"}
+    key = {"Authorization": f"Bearer {os.environ[env]}"}
 
     def one(qid: str) -> tuple[str, list, float]:
         ids, t0 = cands[qid], time.time()
-        body = {"model": COHERE_RR, "query": qtext[qid], "documents": [text[p] for p in ids],
-                "top_n": len(ids)}  # fmt: skip
-        res = _post("https://api.cohere.com/v2/rerank", body, key)["results"]
+        body = {"model": model, "query": qtext[qid], "documents": [text[p] for p in ids]}
+        if vendor == "cohere":
+            body["top_n"] = len(ids)
+        else:
+            body["truncation"] = True
+        res = _post(url, body, key)
+        res = res["results"] if vendor == "cohere" else res["data"]
         return qid, [[ids[r["index"]], r["relevance_score"]] for r in res], time.time() - t0
 
     todo = [q for q in cands if q not in out["scores"]]
@@ -274,8 +284,8 @@ def cohere(split: str) -> None:
         for i, (qid, s, dt) in enumerate(ex.map(one, todo), 1):
             out["scores"][qid], out["ms"][qid] = s, round(1000 * dt, 1)
             if i % 50 == 0 or i == len(todo):
-                _dump(path, out | {"model": COHERE_RR, "date": time.strftime("%Y-%m-%d")})
-                print(f"cohere: {len(out['scores'])}/{len(cands)}", flush=True)
+                _dump(path, out | {"model": model, "date": time.strftime("%Y-%m-%d")})
+                print(f"{vendor}: {len(out['scores'])}/{len(cands)}", flush=True)
 
 
 # --- arms -----------------------------------------------------------------------------------
@@ -296,8 +306,9 @@ def arms(d: Path, qs: list[dict]) -> dict[str, dict[str, list[str]]]:
     if (d / "first-api.json.gz").exists():
         first |= _load(d / "first-api.json.gz")
     rer = _load(d / "rerank.json.gz")["scores"]
-    if (d / "rerank-cohere.json.gz").exists():
-        rer["cohere"] = _load(d / "rerank-cohere.json.gz")["scores"]
+    for vendor in API_RR:
+        if (d / f"rerank-{vendor}.json.gz").exists():
+            rer[vendor] = _load(d / f"rerank-{vendor}.json.gz")["scores"]
     ids = [q["id"] for q in qs]
     out = {name: {q: [p for p, _ in lst[q]] for q in ids} for name, lst in first.items()}
     for e in [e for e in first if e != "bm25"]:
@@ -307,6 +318,8 @@ def arms(d: Path, qs: list[dict]) -> dict[str, dict[str, list[str]]]:
             if f"hyb:{e}" not in out:
                 continue
             for k in (20, 50):
+                if name.endswith("-50") and k == 20:
+                    continue  # a listwise reranker's top-50 scores are not a top-20 ranking
                 rows = {}
                 for q in ids:
                     s = dict(sc.get(q, []))
@@ -460,6 +473,9 @@ def report(split: str) -> None:
             "MAKOR-Embed (3 seeds) - Gemini Embedding 2": ("ft-b (3 seeds)", "gemini"),
             "MAKOR-Rerank (3 seeds) - Cohere rerank": ("06b-s* (3 seeds)", "cohere@20:hyb:ft-b"),
             "MAKOR stack - Gemini + Cohere": ("06b-s0@20:hyb:ft-b", "cohere@20:hyb:gemini"),
+            "MAKOR-Embed - Voyage 4 large": ("ft-b", "voyage"),
+            "MAKOR-Rerank - Voyage rerank-3": ("06b-s0@20:hyb:ft-b", "voyage@20:hyb:ft-b"),
+            "MAKOR-Rerank - Jina reranker v3.5": ("06b-s0@20:hyb:ft-b", "jina-v3.5@20:hyb:ft-b"),
             "MAKOR-Embed - untrained BGE-M3": ("ft-b", "bgem3"),
             "MAKOR-Rerank - untrained 0.6B (on ft-b top 20)":
                 ("06b-s0@20:hyb:ft-b", "06b-base@20:hyb:ft-b"),
@@ -556,6 +572,7 @@ def wandb(split: str) -> None:
 
 
 if __name__ == "__main__":
-    cmds = {"prep": prep, "replay": replay, "api": api, "cohere": cohere, "report": report}
+    cmds = {"prep": prep, "replay": replay, "api": api, "rerank_api": rerank_api}
+    cmds["report"] = report
     cmds["wandb"] = wandb
     cmds[sys.argv[1]](*sys.argv[2:])

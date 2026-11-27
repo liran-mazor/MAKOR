@@ -29,6 +29,9 @@ RERANK_06B = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
 EMBED = {"bgem3": "BAAI/bge-m3", "ft-b": "/emb/out/ft-b/model", "ft-b.14": "/emb/out/ft-b.14/model",
          "ft-b.15": "/emb/out/ft-b.15/model"}  # fmt: skip
 OTHER_RR = {"bge-reranker-v2-m3": "BAAI/bge-reranker-v2-m3", "zerank-2": "zeroentropy/zerank-2"}
+# D77 addition: listwise, so its scores depend on the list it reads; it reads each list itself
+# ("jina-v3.5" the top 20, "jina-v3.5-50" the top 50), never the union
+JINA = "jinaai/jina-reranker-v3.5"
 TF = "transformers==5.23.0"  # the version of the D65 industry and 0.6B runs
 
 image = (
@@ -163,10 +166,11 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
         both = {q["id"]: list(dict.fromkeys(hyb["ft-b"][q["id"]] + hyb["gemini"][q["id"]]))
                 for q in qs}  # fmt: skip
         cands = {f"06b-{s}": union for s in ("base", "s0", "s1", "s2")}
-        cands |= {name: own for name in OTHER_RR} | {"cohere": both}
+        cands |= {name: own for name in OTHER_RR} | {"cohere": both, "voyage": both}
+        cands |= {"jina-v3.5": {q: v[:20] for q, v in own.items()}, "jina-v3.5-50": own}
     text = {r["page_id"]: r["text"] for r in corpus}
     scores, ms, n = {}, {}, {}
-    for name in [c for c in cands if c != "cohere"]:
+    for name in [c for c in cands if c not in ("cohere", "voyage")]:
         if name.startswith("06b"):  # the seq-cls 0.6B, LoRA merged, prompt as search_report
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
@@ -198,6 +202,22 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
                         s = model(**b).logits.float().view(-1).tolist()
                         out |= dict(zip([p for _, p in xs[i : i + 8]], s, strict=True))
                 return [[p, out[p]] for p in pids]
+        elif name.startswith("jina"):  # model card usage: model.rerank(query, documents)
+            from transformers import AutoModel, AutoTokenizer
+
+            model = AutoModel.from_pretrained(JINA, dtype="auto", trust_remote_code=True)
+            model = model.cuda().eval()
+            tok = AutoTokenizer.from_pretrained(JINA)
+
+            def score(q, pids, model=model, tok=tok):
+                def cut(p):  # the same per-page window as every other reranker
+                    ids = tok(text[p], add_special_tokens=False)["input_ids"]
+                    keep = MAX_LEN - 256
+                    return text[p] if len(ids) <= keep else tok.decode(ids[:keep])
+
+                with torch.no_grad():
+                    res = model.rerank(q, [cut(p) for p in pids])
+                return [[pids[r["index"]], float(r["relevance_score"])] for r in res]
         else:  # as runs/runpod/industry_open.py: CrossEncoder, the same 2,048-token window
             from sentence_transformers import CrossEncoder
 
@@ -269,7 +289,7 @@ def main(split: str = "dev", smoke: int = 0):
                            text=True).stdout.strip() != ""  # fmt: skip
     meta = {"split": split, "smoke": smoke, "commit": sha.strip(), "dirty": dirty,
             "date": time.strftime("%Y-%m-%d %H:%M"), "embedders": EMBED, "rerank_06b": RERANK_06B,
-            "adapters": f"{TAG_06B}-s{{0,1,2}}", "other_rerankers": OTHER_RR,
+            "adapters": f"{TAG_06B}-s{{0,1,2}}", "other_rerankers": OTHER_RR | {"jina": JINA},
             "versions": res["versions"], "questions": len(qs), "pages": len(corpus),
             "inputs_sha256": {f: hashlib.sha256((out_dir(split) / f).read_bytes()).hexdigest()
                               for f in ("corpus.jsonl", "questions.jsonl", "first-api.json.gz")}}  # fmt: skip  # noqa: E501
