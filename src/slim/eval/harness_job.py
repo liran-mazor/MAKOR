@@ -215,7 +215,8 @@ def job(
                     else:
                         r = h.run_question(q, chat, safe_search, text, snip)
                 except Exception as e:
-                    print(var, s, q["id"], "failed", repr(e)[:200], flush=True)
+                    why = type(e).__name__ if split == "sealed" else repr(e)[:200]  # no text
+                    print(var, s, q["id"], "failed", why, flush=True)
                     return None
                 r |= {"gold_pages": sorted(q["gold_pages"]), "variant": var, "sample": s,
                       "sampling": samp, "search_setup": search_setup}  # fmt: skip

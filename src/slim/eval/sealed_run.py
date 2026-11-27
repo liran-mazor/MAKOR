@@ -236,11 +236,14 @@ def api(split: str) -> None:
             timing[f"{name}/pages_s"] = round(time.time() - t0, 1)
             part.unlink()
         assert json.loads((vd / "ids.json").read_text()) == ids, "page order changed"
-        rows, timing[f"{name}/q_ms"] = [], {}
-        for q in qs:  # one call per question: the latency a live search sees
-            t0 = time.time()
-            rows += fn(model, [q["question"]], True)
-            timing[f"{name}/q_ms"][q["id"]] = round(1000 * (time.time() - t0), 1)
+        if split.endswith("-replay"):  # thousands of queries; latency comes from the main split
+            rows = fn(model, [q["question"] for q in qs], True)
+        else:
+            rows, timing[f"{name}/q_ms"] = [], {}
+            for q in qs:  # one call per question: the latency a live search sees
+                t0 = time.time()
+                rows += fn(model, [q["question"]], True)
+                timing[f"{name}/q_ms"][q["id"]] = round(1000 * (time.time() - t0), 1)
         Q = np.array(rows, dtype=np.float32)
         Q /= np.linalg.norm(Q, axis=1, keepdims=True)
         np.save(d / f"q-{name}.npy", Q)

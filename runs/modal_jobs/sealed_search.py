@@ -31,6 +31,7 @@ EMBED = {"bgem3": "BAAI/bge-m3", "ft-b": "/emb/out/ft-b/model", "ft-b.14": "/emb
 # D77 addition: Dicta's Hebrew embedder, rerun after D65's setup bug: fp32, one page per batch,
 # its 4,096-token limit, "query: " on queries (model card); fp16 / batches gave NaN vectors
 DICTA = "dicta-il/neodictabert-bilingual-embed"
+RUN_DICTA = False  # still NaN after the fix (D77, 2026-11-27): left out of the sealed run
 OTHER_RR = {"bge-reranker-v2-m3": "BAAI/bge-reranker-v2-m3", "zerank-2": "zeroentropy/zerank-2"}
 # D77 addition: listwise, so its scores depend on the list it reads; it reads each list itself
 # ("jina-v3.5" the top 20, "jina-v3.5-50" the top 50), never the union
@@ -142,7 +143,7 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
     embedders = ("bgem3", "ft-b") if e2e_only else tuple(EMBED)
     texts = [r["text"] for r in corpus]
     order = np.argsort([-len(t) for t in texts])  # longest first, so memory fails early
-    if not e2e_only:
+    if not e2e_only and RUN_DICTA:
         embedders += ("dicta",)
     for name in embedders:  # as embed_pages: fp16, 8,192 tokens, normalized
         dicta = name == "dicta"
