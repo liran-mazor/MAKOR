@@ -239,6 +239,7 @@ def api(split: str) -> None:
         first[name] = _ranked(ids, filing_of, np.load(vd / "pages.npy"), Q, qs)
         timing[f"{name}/model"], timing[f"{name}/date"] = model, time.strftime("%Y-%m-%d")
         print(f"{name}: {len(qs)} questions ranked", flush=True)
+        (d / "timing-api.json").write_text(json.dumps(timing, indent=1))  # a later crash keeps it
     _dump(path, first)
     (d / "timing-api.json").write_text(json.dumps(timing, indent=1))
 

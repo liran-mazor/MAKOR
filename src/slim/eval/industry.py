@@ -15,6 +15,7 @@ each list is then re-sorted by those scores, as in grid_report.
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -84,10 +85,19 @@ def _openai(model: str, texts: list[str], query: bool) -> list[list[float]]:
     key = {"Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"}
     out = []
     for i in range(0, len(texts), 32):
-        body = {"model": model, "input": [t[:12000] for t in texts[i : i + 32]]}
-        out += [
-            e["embedding"] for e in _post("https://api.openai.com/v1/embeddings", body, key)["data"]
-        ]
+        batch = [t[:12000] for t in texts[i : i + 32]]
+        while True:
+            try:
+                res = _post("https://api.openai.com/v1/embeddings", {"model": model,
+                            "input": batch}, key)  # fmt: skip
+                break
+            except RuntimeError as e:  # dense pages pass 8,192 tokens at 12k chars: cut that one
+                m = re.search(r"input\[(\d+)\]': maximum input length", str(e))
+                if not m:
+                    raise
+                j = int(m.group(1))
+                batch[j] = batch[j][: int(len(batch[j]) * 0.8)]
+        out += [e["embedding"] for e in res["data"]]
     return out
 
 
