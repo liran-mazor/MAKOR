@@ -28,6 +28,9 @@ TAG_06B = "20261125-1255-de44580-06b"  # D70 / D75: MAKOR-Rerank seeds 0, 1, 2
 RERANK_06B = "tomaarsen/Qwen3-Reranker-0.6B-seq-cls"
 EMBED = {"bgem3": "BAAI/bge-m3", "ft-b": "/emb/out/ft-b/model", "ft-b.14": "/emb/out/ft-b.14/model",
          "ft-b.15": "/emb/out/ft-b.15/model"}  # fmt: skip
+# D77 addition: Dicta's Hebrew embedder, rerun after D65's setup bug: fp32, one page per batch,
+# its 4,096-token limit, "query: " on queries (model card); fp16 / batches gave NaN vectors
+DICTA = "dicta-il/neodictabert-bilingual-embed"
 OTHER_RR = {"bge-reranker-v2-m3": "BAAI/bge-reranker-v2-m3", "zerank-2": "zeroentropy/zerank-2"}
 # D77 addition: listwise, so its scores depend on the list it reads; it reads each list itself
 # ("jina-v3.5" the top 20, "jina-v3.5-50" the top 50), never the union
@@ -139,13 +142,18 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
     embedders = ("bgem3", "ft-b") if e2e_only else tuple(EMBED)
     texts = [r["text"] for r in corpus]
     order = np.argsort([-len(t) for t in texts])  # longest first, so memory fails early
+    if not e2e_only:
+        embedders += ("dicta",)
     for name in embedders:  # as embed_pages: fp16, 8,192 tokens, normalized
-        m = SentenceTransformer(EMBED[name], device="cuda",
-                                model_kwargs={"torch_dtype": torch.float16})  # fmt: skip
-        m.max_seq_length = 8192
+        dicta = name == "dicta"
+        m = SentenceTransformer(DICTA if dicta else EMBED[name], device="cuda",
+                                trust_remote_code=dicta,
+                                model_kwargs={"torch_dtype": torch.float32 if dicta else torch.float16})  # fmt: skip  # noqa: E501
+        m.max_seq_length = 4096 if dicta else 8192
+        qp = "query: " if dicta else ""
         t0 = time.time()
-        v = m.encode([texts[i] for i in order], batch_size=4, normalize_embeddings=True,
-                     convert_to_numpy=True)  # fmt: skip
+        v = m.encode([texts[i] for i in order], batch_size=1 if dicta else 4,
+                     normalize_embeddings=True, convert_to_numpy=True)  # fmt: skip
         P = np.empty_like(v)
         P[order] = v
         assert np.isfinite(P).all(), f"{name}: non-finite page vectors"
@@ -153,7 +161,7 @@ def main_job(corpus: list[dict], qs: list[dict], api_first: dict, e2e_only: bool
         first[name], timing[f"{name}/q_ms"] = {}, {}
         for q in qs:  # one query at a time: the latency the agent's search sees
             t0 = time.time()
-            qv = m.encode([q["question"]], normalize_embeddings=True, convert_to_numpy=True)[0]
+            qv = m.encode([qp + q["question"]], normalize_embeddings=True, convert_to_numpy=True)[0]
             c = rows[q["filing"]]
             first[name][q["id"]] = _top([ids_all[i] for i in c], P[c] @ qv)
             timing[f"{name}/q_ms"][q["id"]] = round(1000 * (time.time() - t0), 2)
@@ -296,6 +304,7 @@ def main(split: str = "dev", smoke: int = 0):
     meta = {"split": split, "smoke": smoke, "commit": sha.strip(), "dirty": dirty,
             "date": time.strftime("%Y-%m-%d %H:%M"), "embedders": EMBED, "rerank_06b": RERANK_06B,
             "adapters": f"{TAG_06B}-s{{0,1,2}}", "other_rerankers": OTHER_RR | {"jina": JINA},
+            "dicta": DICTA,
             "versions": res["versions"], "questions": len(qs), "pages": len(corpus),
             "inputs_sha256": {f: hashlib.sha256((out_dir(split) / f).read_bytes()).hexdigest()
                               for f in ("corpus.jsonl", "questions.jsonl", "first-api.json.gz")}}  # fmt: skip  # noqa: E501

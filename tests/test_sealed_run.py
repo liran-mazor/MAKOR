@@ -92,3 +92,30 @@ def test_dev_split_loaders_unchanged():
     from slim.eval import harness as h
 
     assert h.dev_set() == h.dev_set(h.DEV) and h.cross_set() == h.cross_set(h.CROSS)
+
+
+def test_holm_and_bh_adjust_as_textbook():
+    from slim.eval.sealed_run import bh, holm
+
+    ps = {"a": 0.01, "b": 0.04, "c": 0.03}
+    assert holm(ps) == pytest.approx({"a": 0.03, "c": 0.06, "b": 0.06})
+    assert bh(ps) == pytest.approx({"a": 0.03, "c": 0.04, "b": 0.04})
+
+
+def test_e2e_per_question_counts_samples_and_citations():
+    from slim.eval.e2e_report import per_question
+
+    def rec(correct, answered, pages, seen):
+        return {"gold_pages": [3, 7], "seen_pages": seen, "final": {"pages": pages},
+                "grade": {"correct": correct, "answered": answered,
+                          "cited_gold": 3 in pages}}  # fmt: skip
+
+    rs = [rec(True, True, [3], [3]), rec(False, True, [3, 9], [9]), rec(False, False, [], [])]
+    v = per_question(rs, cross=False)
+    assert v["acc"] == pytest.approx(1 / 3) and v["any_k"] == 1 and v["all_k"] == 0
+    assert v["shown"] == pytest.approx(1 / 3) and v["shown_right"] == pytest.approx(1 / 3)
+    assert v["no_answer"] == pytest.approx(1 / 3)
+    assert v["cite_prec"] == pytest.approx((1 + 0.5) / 2)  # samples with no citation skipped
+    assert v["cite_rec"] == pytest.approx((0.5 + 0.5 + 0) / 3)
+    un = per_question([{**rs[2], "gold_pages": []}], cross=False)
+    assert un["unans"] == 1 and un["refuse"] == 0

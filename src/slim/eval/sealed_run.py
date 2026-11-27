@@ -236,10 +236,13 @@ def api(split: str) -> None:
             timing[f"{name}/pages_s"] = round(time.time() - t0, 1)
             part.unlink()
         assert json.loads((vd / "ids.json").read_text()) == ids, "page order changed"
-        t0 = time.time()
-        Q = np.array(fn(model, [q["question"] for q in qs], True), dtype=np.float32)
+        rows, timing[f"{name}/q_ms"] = [], {}
+        for q in qs:  # one call per question: the latency a live search sees
+            t0 = time.time()
+            rows += fn(model, [q["question"]], True)
+            timing[f"{name}/q_ms"][q["id"]] = round(1000 * (time.time() - t0), 1)
+        Q = np.array(rows, dtype=np.float32)
         Q /= np.linalg.norm(Q, axis=1, keepdims=True)
-        timing[f"{name}/query_ms_mean"] = round(1000 * (time.time() - t0) / len(qs), 1)
         np.save(d / f"q-{name}.npy", Q)
         first[name] = _ranked(ids, filing_of, np.load(vd / "pages.npy"), Q, qs)
         timing[f"{name}/model"], timing[f"{name}/date"] = model, time.strftime("%Y-%m-%d")
@@ -426,6 +429,58 @@ def compare(a: dict, b: dict, metric: str, Ws: dict) -> dict:
         if name != "point":
             d = _ratio(a, metric, W) - _ratio(b, metric, W)
             out[f"ci_{name}"] = [float(x) for x in np.percentile(d, [2.5, 97.5])]
+            if name == "clustered":  # two-sided bootstrap p; smallest gain found 80% of the time
+                out["p"] = float(min(1.0, 2 * min((d <= 0).mean(), (d >= 0).mean())))
+                out["mde80"] = float(2.8 * d.std())
+    return out
+
+
+def holm(ps: dict[str, float]) -> dict[str, float]:
+    """Holm-adjusted p-values (family-wise error) for the pre-registered headline family."""
+    out, run = {}, 0.0
+    for i, (k, p) in enumerate(sorted(ps.items(), key=lambda x: x[1])):
+        run = max(run, min(1.0, (len(ps) - i) * p))
+        out[k] = run
+    return out
+
+
+def bh(ps: dict[str, float]) -> dict[str, float]:
+    """Benjamini-Hochberg q-values (false discovery rate) for the exploratory comparisons."""
+    items = sorted(ps.items(), key=lambda x: x[1])
+    out, run = {}, 1.0
+    for i in range(len(items) - 1, -1, -1):
+        k, p = items[i]
+        run = min(run, p * len(items) / (i + 1))
+        out[k] = run
+    return out
+
+
+GPU_HR = 1.95  # Modal L40S $/hr (COST_MODEL.md, 2026-11-23): open models' cost per 1K queries
+
+
+def latency(d: Path) -> dict[str, dict]:
+    """Per-stage query latency (ms, batch 1): p50, p95, mean; open stages also $ per 1K queries
+    on the L40S. API embedders: per-query ms when logged one call at a time."""
+    t = json.loads((d / "timing.json").read_text()) if (d / "timing.json").exists() else {}
+    per = {k.removesuffix("/q_ms"): v for k, v in t.items() if k.endswith("/q_ms")}
+    open_ = set(per)  # GPU-priced stages; API stages are priced per token in COST_MODEL.md
+    if (d / "timing-api.json").exists():
+        t = json.loads((d / "timing-api.json").read_text())
+        per |= {k.removesuffix("/q_ms"): v for k, v in t.items() if k.endswith("/q_ms")}
+    if (d / "rerank.json.gz").exists():
+        ms = _load(d / "rerank.json.gz")["ms"]
+        per |= {f"rerank/{k}": v for k, v in ms.items()}
+        open_ |= {f"rerank/{k}" for k in ms}
+    for vendor in API_RR:
+        if (d / f"rerank-{vendor}.json.gz").exists():
+            per[f"rerank/{vendor}"] = _load(d / f"rerank-{vendor}.json.gz")["ms"]
+    out = {}
+    for stage, v in per.items():
+        x = np.array(list(v.values()), dtype=np.float64)
+        out[stage] = {"p50": float(np.median(x)), "p95": float(np.percentile(x, 95)),
+                      "mean": float(x.mean()), "n": len(x)}  # fmt: skip
+        if stage in open_:
+            out[stage]["usd_per_1k"] = float(x.mean() / 1000 / 3600 * GPU_HR * 1000)
     return out
 
 
@@ -474,6 +529,7 @@ def report(split: str) -> None:
             "MAKOR-Rerank (3 seeds) - Cohere rerank": ("06b-s* (3 seeds)", "cohere@20:hyb:ft-b"),
             "MAKOR stack - Gemini + Cohere": ("06b-s0@20:hyb:ft-b", "cohere@20:hyb:gemini"),
             "MAKOR-Embed - Voyage 4 large": ("ft-b", "voyage"),
+            "MAKOR-Embed - Dicta neodictabert": ("ft-b", "dicta"),
             "MAKOR-Rerank - Voyage rerank-3": ("06b-s0@20:hyb:ft-b", "voyage@20:hyb:ft-b"),
             "MAKOR-Rerank - Jina reranker v3.5": ("06b-s0@20:hyb:ft-b", "jina-v3.5@20:hyb:ft-b"),
             "MAKOR-Embed - untrained BGE-M3": ("ft-b", "bgem3"),
@@ -492,6 +548,17 @@ def report(split: str) -> None:
     for name, (a, b) in heads.items():
         if a in V and b in V:
             res["headline"][name] = {m: compare(V[a], V[b], m, Ws) for m in METRICS}
+    # D77 metric rules: Holm over the headline r@10 family, BH over the exploratory ones
+    for sec, adj, key in (("headline", holm, "p_holm"), ("more", bh, "q_bh")):
+        ps = {n: c["r@10"]["p"] for n, c in res[sec].items()}
+        for n, p in adj(ps).items():
+            res[sec][n]["r@10"][key] = p
+    res["seed_spread"] = {  # min and max r@10 over the three training seeds
+        k: [min(float(_ratio(x, "r@10", Ws["point"])) for x in v),
+            max(float(_ratio(x, "r@10", Ws["point"])) for x in v)]
+        for k, v in seeds.items() if len(v) == 3
+    }  # fmt: skip
+    res["latency_ms"] = latency(d)
     a, b = heads[next(iter(heads))]
     if a in V and b in V:  # pre-registered (D77): the training gain is larger on main statements
         va, vb = V[a], V[b]
@@ -533,10 +600,17 @@ def report(split: str) -> None:
     print(f"{'arm':44} {'r@10':>6} {'r@20':>6} {'ndcg':>6} {'mrr':>6} {'all':>6} {'val':>6}")
     for name, m in res["arms"].items():
         print(f"{name:44} " + " ".join(f"{m[x]:6.3f}" for x in METRICS))
-    for name, c in res["headline"].items():
-        r = c["r@10"]
-        lo, hi = r["ci_clustered"]
-        print(f"{name}: r@10 {r['d']:+.3f} ({lo:+.3f} – {hi:+.3f})")
+    for sec, key in (("headline", "p_holm"), ("more", "q_bh")):
+        for name, c in res[sec].items():
+            r = c["r@10"]
+            lo, hi = r["ci_clustered"]
+            print(f"{name}: r@10 {r['d']:+.3f} ({lo:+.3f} – {hi:+.3f}) "
+                  f"{key} {r[key]:.3f} mde80 {r['mde80']:.3f}")  # fmt: skip
+    for k, (lo, hi) in res["seed_spread"].items():
+        print(f"{k}: r@10 {lo:.3f} – {hi:.3f}")
+    for k, v in res["latency_ms"].items():
+        usd = f" ${v['usd_per_1k']:.3f}/1K" if "usd_per_1k" in v else ""
+        print(f"latency {k:28} p50 {v['p50']:8.1f} p95 {v['p95']:8.1f}{usd}")
     if "statement_gap" in res:
         s = res["statement_gap"]
         lo, hi = s["ci_clustered"]
@@ -566,6 +640,11 @@ def wandb(split: str) -> None:
                 key = f"{sec}/{name}/{m}"
                 lo, hi = r["ci_clustered"]
                 flat |= {f"{key}/d": r["d"], f"{key}/lo": lo, f"{key}/hi": hi}
+                flat |= {f"{key}/{x}": r[x] for x in ("p_holm", "q_bh", "mde80") if x in r}
+    for stage, v in res.get("latency_ms", {}).items():
+        flat |= {f"latency/{stage}/{x}": v[x] for x in ("p50", "p95", "usd_per_1k") if x in v}
+    for k, (lo, hi) in res.get("seed_spread", {}).items():
+        flat |= {f"seed_spread/{k}/min": lo, f"seed_spread/{k}/max": hi}
     run.summary.update(flat | {"questions": res["questions"]})
     run.finish()
     print(f"W&B run {rid}")
