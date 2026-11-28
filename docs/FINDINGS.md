@@ -2,6 +2,12 @@
 
 Stories behind the numbers, found along the way: things that surprised us or show what the model does. Each entry has a date, the number, what it means, and the decision note or run it comes from. Newest first. These answer "what did you find out along the way?"
 
+## 2026-11-28 · A clear search win shrinks to a maybe inside the agent (D77, sealed)
+On the sealed set the trained stack finds the right page in the top 10 for 90.3% of questions vs 79.5% untrained (+10.8 pts, CI 7.7 – 14.1). Inside the agent on 711 questions, right answers move only from 46.3% to 49.6% (+3.4, CI −0.4 – 7.0). Dev had shown the same shape (+16.8 search, +5.1 agent). The agent has already seen a gold page in 86% of tries with the untrained stack, so better search has little room to change what it reads; when it does see gold, it still gets the answer wrong about half the time (51% vs 50%). The bottleneck is the reader, not the search. This is the main limit of paper 2's claim and the bridge to paper 1. Aggregates only; W&B makor-search 06f6395b0344, makor-harness 29577aa8a931.
+
+## 2026-11-28 · Cohere's embedder nearly matches MAKOR-Embed on the sealed set (D77)
+Cohere embed was not a pre-planned comparison. It reaches 84.2% r@10 vs MAKOR-Embed's 86.5%, far above Gemini Embedding 2 (79.7%), the commercial embedder the paper was built to beat. On D65's held-out benchmark the ordering was Gemini first. So "best commercial embedder" depends on the test set, and the paper should name Cohere embed beside Gemini, with the gap shown as not tested. W&B makor-search 06f6395b0344.
+
 ## 2026-11-27 · Half the cited numbers are printed more than once in the filing (D76)
 Of the 738 faithfulness questions, 348 (47%) cite a number printed on two or more pages of its report, up to 14 pages; 134 (18%) sit in a column whose totals must move with the edit for the page to still add up. Copies that do not match exactly were the main reason questions failed the final check: 69 of 807 (8.6%) were dropped because a rounded, re-unit, misprinted or parse-garbled copy of the same item, or untouched cells that rebuild it, would survive the edit. Two things follow. "Which page did the model read?" is a real question here, not a corner case: the page-only edit has a second copy to fall back on in about half the items, so its scoring by the cited page (EVAL_PROTOCOL) matters. And an edit test that changes one string in one place would have been unfair to the model on roughly one item in twelve. Counts only; no model has run on the set.
 

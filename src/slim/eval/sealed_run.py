@@ -196,7 +196,7 @@ def _ranked(ids: list[str], filing_of: dict, P: np.ndarray, Q: np.ndarray, qs: l
     return out
 
 
-def api(split: str) -> None:
+def api(split: str, *only: str) -> None:
     """Commercial embedders (D75): page vectors once per corpus (cached, resumable), query
     vectors per question; cosine top 100 per question -> first-api.json.gz, raw vectors kept."""
     from slim.eval import industry as ind
@@ -212,7 +212,7 @@ def api(split: str) -> None:
     timing = (
         json.loads((d / "timing-api.json").read_text()) if (d / "timing-api.json").exists() else {}
     )
-    models = ("gemini",) if split.endswith("-replay") else tuple(API_EMBED)
+    models = ("gemini",) if split.endswith("-replay") else only or tuple(API_EMBED)
     for name in models:
         model = API_EMBED[name]
         fn = {"gemini": ind._gemini, "openai": ind._openai, "voyage": ind._voyage}.get(
