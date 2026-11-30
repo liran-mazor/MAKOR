@@ -1,4 +1,4 @@
-"""Freeze record of the sealed sets (D36, D71, D76, D77): SHA-256 of every private sealed file,
+"""Freeze record of the sealed sets (D36, D71, D76, D77, D81): SHA-256 of every private sealed file,
 the parsed page text the models read, and the sealed report PDFs. Contents are never committed.
 
     uv run python -m slim.data.freeze           # write data/sealed_sha256.txt
@@ -14,6 +14,7 @@ OUT = ROOT / "data" / "sealed_sha256.txt"
 FILES = [
     "data/processed/test/test_questions.csv",
     "data/processed/test/test_cross_company.csv",
+    "data/processed/test/test_mismatched.csv",  # D81
     "data/processed/test/search_questions.jsonl",
     "data/processed/faith_drafts/faith_set.csv",
     "data/processed/faith/cell_edit/edits.jsonl",

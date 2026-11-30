@@ -1,8 +1,9 @@
 # Sealed-set freeze record (D36, D71, D76, D77): SHA-256 of private files, never committed.
 # Folder lines: SHA-256 over (file name, file SHA-256) pairs of its .md files in name order.
 # Written and checked by `python -m slim.data.freeze [--check]`.
-b4c496072a58b50de8130b6642415611c702f63606e8b485250990487d89825e  data/processed/test/test_questions.csv
+a9e696993fe950372236bb306347cb78a5494959b6c75e74912fcd44e5a0b667  data/processed/test/test_questions.csv
 0127c583dcdeb41c0b5d0861d3af4c51717f58c0e32bb4da8e00fc872fa99984  data/processed/test/test_cross_company.csv
+76e7f2ce41bf49e28d2e8fcad8e1a4b28f92e8e0fd71ecebaeb8a1c9f6391422  data/processed/test/test_mismatched.csv
 c7756e58604b9a377ea1c17b6830577f4f7040994518ee2dbcb9d647c0564292  data/processed/test/search_questions.jsonl
 11133601a4fd2b013f57672ad09143209769010abd59127578012b75a265c419  data/processed/faith_drafts/faith_set.csv
 deb97441078e4a778ef64a00010f93e4920372260461fea2eac7398c67bbf750  data/processed/faith/cell_edit/edits.jsonl
