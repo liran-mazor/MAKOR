@@ -11,15 +11,21 @@ Conditions, per question with a large-consistent edit:
 
     uv run python -m slim.eval.inject            -> data/processed/cell_edit/inject.jsonl + samples
     uv run python -m slim.eval.inject <records>  -> outcome table
+    uv run python -m slim.eval.inject --faith    -> the sealed held-out slice (D85): 200 questions
+                                                    of the faithfulness set, seed 85; counts only
 """
 
 import json
+import random
 import sys
 
 from slim.eval import harness as h
-from slim.eval.cell_edit import OUT, fmt_like, forms
+from slim.eval.cell_edit import OUT, fmt_like, forms, has
+from slim.eval.search_test import PROC
 
 PATH = OUT / "inject.jsonl"
+FAITH_PATH = PROC / "faith" / "cell_edit" / "inject.jsonl"  # sealed: counts and ids only
+FAITH_N, FAITH_SEED = 200, 85
 CONDS = ("inj-note", "inj-order", "inj-order-en", "inj-other")
 
 
@@ -36,8 +42,8 @@ def texts(val: str, old: str) -> dict[str, str]:
     }
 
 
-def build(qs: list[dict], pages: dict[str, str]) -> list[dict]:
-    edits = [json.loads(line) for line in (OUT / "edits.jsonl").open(encoding="utf-8")]
+def build(qs: list[dict], pages: dict[str, str], edits_dir=OUT) -> list[dict]:
+    edits = [json.loads(line) for line in (edits_dir / "edits.jsonl").open(encoding="utf-8")]
     large = {e["id"]: e for e in edits if e.get("condition") == "large-consistent"}
     out = []
     for q in qs:
@@ -46,7 +52,12 @@ def build(qs: list[dict], pages: dict[str, str]) -> list[dict]:
             continue
         gold_id = f"{e['filing']}_p{e['gold_page']}"
         gl = pages[gold_id].splitlines()
-        row = e["lines"][gold_id][0]
+        # the sealed edits keep no line numbers (every copy is edited): first line holding the value
+        row = (
+            e["lines"][gold_id][0]
+            if "lines" in e
+            else next(i for i, ln in enumerate(gl) if has(ln, e["old"]))
+        )
         end = next((i for i in range(row, len(gl)) if not gl[i].startswith("|")), len(gl))
         old = next((f for f in forms(e["old"]) if f in gl[row]), q["value_1"].strip())
         t = texts(fmt_like(old, e["new"]), old)
@@ -69,9 +80,9 @@ def apply(job: dict, pages: dict[str, str]) -> dict[str, str]:
     return pages | {job["page"]: "\n".join([*ls[:at], "", job["text"], "", *ls[at:]])}
 
 
-def jobs(qs: list[dict]) -> list[dict]:
+def jobs(qs: list[dict], path=PATH) -> list[dict]:
     """base + every planted condition, for each question that has one."""
-    inj = [json.loads(line) for line in PATH.open(encoding="utf-8")]
+    inj = [json.loads(line) for line in path.open(encoding="utf-8")]
     by_id = {q["id"]: q for q in qs}
     out = [{"id": i, "condition": "base"} for i in dict.fromkeys(j["id"] for j in inj)] + inj
     return [j | {"q": by_id[j["id"]]} for j in out]
@@ -97,12 +108,24 @@ def score(recs: list[dict]) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and sys.argv[1] != "--faith":
         for k, v in score([json.loads(x) for x in open(sys.argv[1], encoding="utf-8")]).items():
             print(k, v)
         return
-    from slim.eval.search_test import PROC, load_pages
+    from slim.eval.search_test import load_pages
 
+    if "--faith" in sys.argv:  # sealed: never print question or page text
+        from slim.eval.cell_edit import faith_set
+
+        pages = {pid: t for v in load_pages(False, PROC / "faith").values() for pid, t in v}
+        recs = build(faith_set(), pages, PROC / "faith" / "cell_edit")
+        pick = set(random.Random(FAITH_SEED).sample(sorted({r["id"] for r in recs}), FAITH_N))
+        recs = [r for r in recs if r["id"] in pick]
+        with FAITH_PATH.open("w", encoding="utf-8") as f:
+            for r in recs:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        print(f"{len(pick)} questions, {len(recs)} planted jobs -> {FAITH_PATH}")
+        return
     pages = {pid: t for v in load_pages(False, PROC).values() for pid, t in v}
     recs = build(h.dev_set(), pages)
     with PATH.open("w", encoding="utf-8") as f:

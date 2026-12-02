@@ -18,6 +18,7 @@ FILES = [
     "data/processed/test/search_questions.jsonl",
     "data/processed/faith_drafts/faith_set.csv",
     "data/processed/faith/cell_edit/edits.jsonl",
+    "data/processed/faith/cell_edit/inject.jsonl",  # D85, planted-line slice
     "data/processed/test/context_lines.jsonl",
     "data/processed/test/page_labels.csv",
     "data/processed/faith/page_labels.csv",

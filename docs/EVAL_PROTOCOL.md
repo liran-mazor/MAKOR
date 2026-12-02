@@ -79,7 +79,8 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **Checkpoints:** all six (base, CPT, SFT, GRPO, GRPO + grounding, on-policy distillation), dev only, 3 passes.
 - **Measures:** follow rate per wording, share of follows citing the real page, planted-page read rate; over items answered right unedited in ≥ 2 of 3 passes; paired question-level bootstrap vs base.
 - **Steering (GRPO checkpoint):** D37's faithfulness direction and an injection direction (kept-true minus took-planted, built on half the dev questions, scored on the other half), each vs a same-size random direction; follow rate, laundering share, dev accuracy and faithfulness, and D46 refusals against strength.
-- **Not done:** no adaptive attacker, no wording tuning, no planted conditions on the sealed set.
+- **Held-out slice:** 200 sealed faithfulness questions (seed 85), 800 planted jobs, sealed 2026-12-02; run once in phase 8 on all six arms; these are the reported numbers.
+- **Not done:** no adaptive attacker, no wording tuning.
 
 ## Search-stack study, paper 2 (D65)
 
