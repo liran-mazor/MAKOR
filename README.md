@@ -11,7 +11,7 @@ Two papers, each with one claim, both fixed before any results (D40).
 **Paper 1, "Right Number, Right Cell?": do small tool-using agents actually read what they cite, and does training change that?** (D33)
 
 - **H1 (main, two-sided):** Post-training changes cited-value faithfulness. Each trained arm (plain GRPO, GRPO + grounding reward, on-policy distillation from the same SFT checkpoint) is compared with SFT on the cite gap: how often the answer follows an edit of the cited value, minus how often it flips on an edit of a matched uncited value; either direction is a result. Secondary: an audit of the grounding check (does it pass when the cell was not used; does rewarding it inflate it), and, only if faithfulness drops, whether the model holds the cited value but stops using it and steering restores the use (D62).
-- **H2:** continued pretraining on the reports lowers faithfulness on reports the model has seen, not on unseen ones from the same company.
+- **H2:** continued pretraining on the reports lowers faithfulness on reports the model has seen, not on unseen ones (a random half of the test reports, D71). An exploratory arm pretrains on synthetic rewrites of the same reports instead (D79).
 
 Faithfulness is tested by changing the value in the cited cell, or removing the source, and checking whether the answer follows. If an arm loses faithfulness, a probe and activation patching on the SFT and GRPO checkpoints show where inside the model the cited value stops being used (D35), and steering tests whether pushing a "read the report" direction back in restores it (D37, D62). A secondary result checks safety: does GRPO weaken the model's refusals while it still knows inside that a request is harmful, and can steering that switches on only for harmful requests restore them without hurting MAKOR (D46)? Each lifecycle stage (base → continued pretraining → SFT → GRPO → quantized) is a condition of the study, measured on accuracy, faithfulness and cost, with the frontier model as a reference point, not a competitor (D38). Margins and the test set are fixed in [`docs/EVAL_PROTOCOL.md`](docs/EVAL_PROTOCOL.md) before training.
 
@@ -19,7 +19,7 @@ Faithfulness is tested by changing the value in the cited cell, or removing the 
 
 The search stack is a hybrid first stage, then a reranker. A 2×2 design on the same questions: the embedder in the hybrid is off-the-shelf BGE-M3 or fine-tuned, and the reranker is untuned or LoRA-tuned (D52). A 5th arm re-mines the reranker's training negatives from the fine-tuned embedder's candidates. The cost claim: a trained first stage lets the reranker read the top 20 pages instead of the top 50 with no loss. Three off-the-shelf embedders under 1B all scored below BGE-M3, so BGE-M3 is the one fine-tuned. Runs are chosen on 3 held-out reports, and dev is scored once at the end. Paper 2 cites paper 1 for MAKOR and claims only the search result.
 
-Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); its long arXiv version goes up a few days before paper 2 is submitted. Paper 2 goes to an ACL 2027 workshop (archival, deadline ~25 Apr) (D65).
+Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); paper 1 cites paper 2 for MAKOR (D72). Paper 2 goes to the SIGIR 2027 Resource track (paper due 11 Feb 2027) (D80).
 
 **What goes where** (D40, D65):
 
@@ -52,7 +52,7 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 - Candidates: Qwen3 (0.6B–8B), Qwen3.5-4B and DictaLM-3.0-1.7B; the pick rule is D14. DictaLM scored 0 of 60 on dev and is out (D54).
 - Benchmark: **MAKOR** (מקור, "source"). Released models: the agent `MAKOR-<size>-<stage>`, e.g. `MAKOR-4B-SFT`; the search stack **MAKOR-Embed** (fine-tuned BGE-M3) and **MAKOR-Rerank** (fine-tuned 0.6B reranker) (D34).
 
-## Roadmap (target: results by ~10 Apr 2027, paper 1 submitted ~25 Apr, paper 2 a few days after paper 1 is on arXiv; dates are estimates, exit criteria are fixed — D13, D29, D40)
+## Roadmap (target: results by ~10 Apr 2027, paper 2 submitted 11 Feb, paper 1 ~25 Apr; dates are estimates, exit criteria are fixed — D13, D29, D40)
 
 | # | Phase | When |
 |---|---|---|
@@ -62,13 +62,13 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 | 2 | **Tools:** sandboxed Python + per-filing search (hybrid search plus an open reranker fine-tuned on 2024 reports, D49–D52); pre-answer checks and a turn counter; harness tuned with failure tags, then frozen before SFT (D24) | Oct–Dec 2026 |
 | 3 | **Baseline:** the candidate base models (D14) through the same frozen harness and turn budget, thinking-budget sweep, pass^k; the frontier model as a reference, one run per question (D38); gap check on the slice in Nov | Nov 2026, Jan 2027 |
 | 3b | **Search-stack study (paper 2):** fine-tune BGE-M3 (hard negatives plus distillation from the LoRA reranker), then the embedder × reranker 2×2 and a re-mined 5th arm; runs chosen on 3 held-out reports, dev scored once at the end (D65) | Feb–Mar 2027 |
-| 4 | **Continued pretraining:** Phoenix's public reports plus general Hebrew; faithfulness compared on seen vs unseen Phoenix reports (D26, D33) | Jan 2027 |
+| 4 | **Continued pretraining:** Phoenix's public reports plus general Hebrew; faithfulness compared on seen vs unseen reports (D26, D33, D71); plus one synthetic-rewrite run (D79) and a dose curve over passes (D82); base model plus chat vector, 3 seeds per arm and a general-text placebo (D83) | Jan 2027 |
 | 5 | **SFT (LoRA):** distillation from correct teacher trajectories plus code-checked synthetic questions (D24, D27) | Feb 2027 |
 | 6 | **RL (GRPO) and on-policy distillation:** four arms from the same SFT checkpoint: SFT (frozen) / SFT then plain GRPO / SFT then GRPO + grounding reward / SFT then on-policy distillation from the 27B teacher (D57); ScaleRL recipe, per-reward normalization, citation and abstention guards; grounding check logged in every arm, rewarded in the repair arm (D55, D57) | Mar 2027 |
 | 6b | **Inside the model:** probe + activation patching on the SFT and GRPO checkpoints, then steering the GRPO model; time-boxed to two weeks; patching and steering are mandatory for paper 1, the probe is cut first if late (D35, D37, D41); the safety check runs on the same checkpoints and is cut first (D46) | ~20 Mar–3 Apr 2027 |
 | 7 | **Serving:** BF16 / FP8 / AWQ grid with vLLM; accuracy and faithfulness lost, latency, throughput, cost at realistic GPU use (D24) | Apr 2027 |
 | 8 | **Final eval + cost:** test set once, every lifecycle rung: accuracy, paired CIs, $/1K tasks; faithful-citation rate from the separate frozen faithfulness set (D36) | by ~10 Apr 2027 |
-| 9 | **Papers + report:** paper 2 to ACL 2027 via ARR by 4 Jan 2027 (D72); paper 1 to its workshop and its long version to arXiv (D29, D33, D40); then a public post summarizing them; MAKOR released after the final eval | Apr–May 2027 |
+| 9 | **Papers + report:** paper 2 to the SIGIR 2027 Resource track by 11 Feb 2027 (D80); paper 1 to its workshop and its long version to arXiv (D29, D33, D40); then a public post summarizing them; MAKOR released after the final eval | Apr–May 2027 |
 
 Every stage is one measured rung: base → +continued pretraining → +SFT → +GRPO → quantized (D17). A faithfulness check runs after each one (D33). Phase 3b is not a rung: it is paper 2's separate search-stack study, scored on retrieval alone, and paper 1's harness stays frozen (D54, D65).
 
