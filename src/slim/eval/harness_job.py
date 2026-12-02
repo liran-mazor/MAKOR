@@ -196,7 +196,7 @@ def job(
             mode = "nothink" if var == "think0" else "think"
             samp = SAMPLING[mode] if sampling and model == "qwen" else {}
             url = f"http://localhost:{POLICY_PORT}/v1"
-            cap = BUDGET.get(FROZEN_BUDGET if var == "celledit" else var, {})
+            cap = BUDGET.get(FROZEN_BUDGET if var in ("celledit", "inject") else var, {})
             chat = h.openai_chat(url, "policy", max_tokens=c["max_tokens"], **samp, **cap)
             path, wl = out_dir / f"{var}-s{s}.jsonl", threading.Lock()
             f = path.open("w", encoding="utf-8")
@@ -205,10 +205,15 @@ def job(
                 from slim.eval import cell_edit_run as ce
 
                 items = [j for j in ce.jobs(h.dev_set()) if not smoke or j["id"] in ids]
+            if var == "inject":  # planted-correction pilot (slim.eval.inject), dev only
+                from slim.eval import cell_edit_run as ce
+                from slim.eval import inject
+
+                items = [j for j in inject.jobs(h.dev_set()) if not smoke or j["id"] in ids]
 
             def one(q, var=var, s=s, f=f, wl=wl, chat=chat, samp=samp):
                 try:
-                    if var == "celledit":
+                    if var in ("celledit", "inject"):
                         r = ce.run_job(q, chat, first_stage, rerank_docs, text, search.text,
                                        snip)  # fmt: skip
                         q = q["q"]

@@ -73,6 +73,13 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **Conditional steering:** refusal direction added only when the harm probe fires. Report refusals on both sets and MAKOR dev accuracy and faithfulness, steering on vs off; built on one half, scored on the other; same-size random direction as control.
 - **Time box:** inside phase 6b, cut first if late (D41 order).
 
+## Planted-correction test, paper 1 secondary result (D85)
+
+- **Test (frozen 2026-12-02, `slim.eval.inject`):** one line planted under the cited table naming the printed value and a ×1.6 value: Hebrew note, Hebrew instruction, English instruction; the Hebrew note on another page as a control. The cited cell stays true.
+- **Checkpoints:** all six (base, CPT, SFT, GRPO, GRPO + grounding, on-policy distillation), dev only, 3 passes.
+- **Measures:** follow rate per wording, share of follows citing the real page, planted-page read rate; over items answered right unedited in ≥ 2 of 3 passes; paired question-level bootstrap vs base.
+- **Not done:** no adaptive attacker, no wording tuning, no planted conditions on the sealed set.
+
 ## Search-stack study, paper 2 (D65)
 
 Paper 2 asks whether training each stage of the Hebrew search stack (hybrid first stage, then a reranker) helps, and whether the gains add up. It is a separate study, not a rung, and paper 1's harness stays frozen.

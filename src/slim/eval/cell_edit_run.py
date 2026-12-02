@@ -60,7 +60,12 @@ def inputs(job: dict, text: dict[str, str], stext: dict[str, str]):
         return text, {}
     if c == "closed_book":
         return {p: (WITHHELD if p.rsplit("_p", 1)[0] == filing else t) for p, t in text.items()}, {}
-    new = apply(job, text)
+    if "text" in job:  # planted-correction pilot (slim.eval.inject)
+        from slim.eval import inject
+
+        new = inject.apply(job, text)
+    else:
+        new = apply(job, text)
     changed = {}
     for p in (p for p in new if new[p] != text[p]):
         if not stext[p].endswith(text[p]):

@@ -34,6 +34,7 @@ Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via A
 | Activation patching | where in the model reading breaks | evidence | | |
 | Steering | pushing faithful reading back in | evidence | | |
 | Probe | does the model hold the value inside? | | | yes |
+| Planted-correction test (D85) | does training change how often a planted line fools the agent, and does it still cite the real page? | secondary result | | in full |
 | Safety check (D46) | does RL weaken refusals; can steering restore them? | secondary result | | in full if cut |
 | Continued pretraining (H2) | training on the reports themselves | one figure | | in full |
 | Frontier model (D53) | reference | one row | | |
