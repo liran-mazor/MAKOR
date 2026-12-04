@@ -39,7 +39,7 @@ grep -E '^(WANDB_API_KEY|HF_TOKEN)=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
 "${SSH[@]}" bash -s -- "$CFG" "$SEED" "$SHA" "${MAX_STEPS:-}" <<'EOF'
 set -euo pipefail
-CFG=$1 SEED=$2 SHA=$3 MAX_STEPS=$4
+CFG=$1 SEED=$2 SHA=$3 MAX_STEPS=${4:-}  # ssh drops an empty argument
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd /app
 set -a; . ./.env; set +a
