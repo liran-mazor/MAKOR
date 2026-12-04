@@ -72,12 +72,19 @@ def test_analyst_config_ships_sources_and_scores_not_text():
     } | {"analyst_held_out": {"questions": 60}, "analyst_dev": {"questions": 232},
          "_runs": {"dev": 2, "held_out": 1}, "_analyst_sources": {"fool.com": 3},
          "_leaderboard": "| table |", "_analyst_scores": "| scores |",
-         "_phoenix_filings": ["phoenix_2025_FY"]}  # fmt: skip
+         "_sec_scores": "| sec scores |", "_phoenix_filings": ["phoenix_2025_FY"],
+         "sec_letters": {"questions": 237, "filings": 38, "gold_pages": 262,
+                         "source_letters": 100, "source_companies": 70,
+                         "source_years": "2014 – 2026", "sectors": {"bank": 82},
+                         "systems_ge_0.96": 9}}  # fmt: skip
     text = r.readme(stats)
     head = text.split("\n---\n", 1)[0]
     assert "path: analyst/dev/sources.jsonl" in head and "analyst/system_scores.csv" in head
-    assert "questions.jsonl" not in head.split("config_name: analyst", 1)[1].split("filings")[0]
-    assert "# - config_name: sealed_test" in head and "# - config_name: sec_letters" in head
+    assert "questions.jsonl" not in head.split("config_name: analyst", 1)[1].split("sec_letters")[0]
+    assert "# - config_name: sealed_test" in head and "# - config_name: sec_letters" not in head
+    assert "path: sec_letters/dev/questions.jsonl" in head and "| sec scores |" in text
+    assert "0.778 (CI 0.644 – 0.869)" in text and "9 of 16 systems" in text
+    assert "public domain" in text and r.EXTRA_LABEL in text
     assert "pending license check" in text and "| scores |" in text
     assert "fool.com (3)" in text and "`phoenix_2025_FY`" in text and "| table |" in text
     assert "sealed/questions.jsonl" not in text and "${" not in text
@@ -106,6 +113,30 @@ def test_analyst_scores_table_from_b2_rows(tmp_path):
     assert rows[0]["runs"] == "ft-b ft-b.14 ft-b.15"
     md = r.analyst_scores_md(rows)
     assert "| BM25 | 90.0 (80.0 – 95.0) | 85.0 (80.0 – 90.0) |" in md
+
+
+def test_sec_row_is_one_slot_with_its_citation_and_no_builder_notes():
+    src = {"id": "f_sq01", "filing": "f", "question": "שאלה", "gold": ["f_p3", "f_p3"],
+           "values": ["x (p3)"], "how_found": "grep notes", "sector": "bank", "label": "l",
+           "src_id": "s1", "source_url": "https://www.sec.gov/x.pdf", "source_company": "Co",
+           "source_date": "2021-12-22", "source_accession": "0000000000-21-015294",
+           "source_comment_n": 4, "source_paraphrase": "What is revenue by source?"}  # fmt: skip
+    row = r.sec_row(src)
+    assert row["gold"] == [["f_p3"]] and row["corpus_split"] == "dev"
+    assert not {"how_found", "src_id", "label"} & set(row) and row["canary"] == r.CANARY
+    for k in ("source_company", "source_date", "source_accession", "source_url",
+              "source_comment_n"):  # fmt: skip
+        assert row[k] == src[k]
+
+
+def test_verify_runs_on_hit10_counts_any_gold_page():
+    qs = [q("a", gold=(("f_p1",), ("f_p2",))), q("b", gold=(("f_p3",),))]
+    runs = {"x": {"a": ["f_p2"], "b": []}}
+    assert r.hit10(qs, runs["x"]) == 0.5
+    out = r.verify_runs(qs, runs, {"X": (["x"], 0.5)}, tol=1e-9, metric="hit@10")
+    assert out["X"]["ok"] and out["X"]["hit@10"] == 0.5
+    with pytest.raises(SystemExit):  # r@10 of the same run is 1/3, not 0.5
+        r.verify_runs(qs, runs, {"X": (["x"], 0.5)}, tol=1e-3)
 
 
 def test_run_filename_is_safe_on_windows_and_the_hub():
