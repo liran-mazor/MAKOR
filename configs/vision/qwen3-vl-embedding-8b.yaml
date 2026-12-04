@@ -1,0 +1,15 @@
+# Exploratory vision first stage on the held-out split, second model (docs/notes/vision_search_plan.md)
+name: qwen3-vl-embedding-8b
+kind: qwen3vl-embed
+model: Qwen/Qwen3-VL-Embedding-8B
+revision: 2c4565515e0f265c6511776e7193b22c0968ddc7   # main on 2026-12-03
+dtype: float16             # model card's flash-attention example
+attn: flash_attention_2    # model card recommendation
+dpi: 150                   # render above the cap; the card script resizes to max_pixels
+max_pixels: 1843200        # the card script's default MAX_PIXELS (1800 x 32 x 32)
+query_instruction: Retrieve relevant documents for the query.   # the card's retrieval prompt
+batch_pages: 4
+batch_queries: 16
+top_k: 100
+gpu: L40S
+smoke_extra_pages: 30      # smoke: gold pages + this many first pages per report

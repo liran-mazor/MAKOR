@@ -18,7 +18,14 @@ MODELS = {  # policy model -> its vLLM flags (D54)
     "qwen3-0.6b": ["Qwen/Qwen3-0.6B", *QWEN3],
     "qwen3-1.7b": ["Qwen/Qwen3-1.7B", *QWEN3],
     "qwen3-8b": ["Qwen/Qwen3-8B", *QWEN3],
+    # Gemma 4 baseline (reviewer check, not a re-pick); vLLM 0.34.0 takes the thinking markers
+    # for the budget from its gemma4 reasoning parser
+    "gemma4-e4b": ["google/gemma-4-E4B-it", "--language-model-only", "--reasoning-parser",
+                   "gemma4", "--tool-call-parser", "gemma4"],
 }  # fmt: skip
+# Gemma 4's model-card sampling, one set for every use (checked 2026-11-30). Thinking is off
+# unless the chat template is asked for it.
+GEMMA = {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
 CFG = {"k": 1, "workers": 24, "max_tokens": 4096, "gpu_mem": 0.55, "rr_mem": 0.3, "max_len": 65536}
 HANG_S = 1200  # no record for 20 min: print every thread's stack and exit (a hang, 2026-11-25)
 RULE = (
@@ -26,7 +33,7 @@ RULE = (
     " searches\n  with different words find nothing relevant, answer not_in_report=true; don't"
     " keep searching."
 )
-# Thinking-budget sweep (Phase 3, notes/phase3_research.md 2a): per-step cap on thinking tokens.
+# Thinking-budget sweep (Phase 3, docs/notes/phase3_research.md 2a): per-step thinking-token cap.
 # vLLM forces Qwen's closing phrase at the cap. "think0" = thinking off (the chat template's
 # enable_thinking=False), not budget 0. "base" is the frozen setting (no cap, max_tokens 4096).
 FORCED = (
@@ -47,7 +54,9 @@ SAMPLING = {
     "nothink": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
                 "presence_penalty": 1.5},
 }  # fmt: skip
-SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20), "base": ("bgem3", 20), "api": ("gemini", 20)}
+SEARCHES = {"r2": ("bgem3", 50), "r3": ("ft-b", 20), "base": ("bgem3", 20), "api": ("gemini", 20),
+            "grep": (None, 20)}  # fmt: skip
+# "grep": exploratory arm (docs/notes/grep_arm_plan.md), plain text search, no embedder or reranker
 # "base": D72 end-to-end, untrained BGE-M3 with the reranker reading 20, as MAKOR-Embed does
 POLICY_PORT, RR_PORT = 18000, 18001  # RunPod images proxy 8000/8001 through nginx
 VLLM = "vllm==0.34.0"  # pinned: the version of the D66 sweep; every harness run uses the same
@@ -118,6 +127,10 @@ def job(
 
     c = CFG | {"k": k}
     api = search_setup == "api"  # D73: Gemini + Cohere over their APIs, no local reranker
+    grep = search_setup == "grep"  # exploratory: plain text search in the harness, no models
+    if grep:
+        assert not any(v in ("celledit", "inject") for v in variants), "grep: base variants only"
+        h.use_grep_tool()
     acfg = adapter_dir / "adapter" / "adapter_config.json"
     if acfg.exists():
         base = json.loads(acfg.read_text()).get("base_model_name_or_path") or RERANK_4B
@@ -126,11 +139,11 @@ def job(
         base = merged = RERANK_06B
     if api:
         base = merged = COHERE
-    if not api and acfg.exists() and not (merged / "config.json").exists():
+    if not (api or grep) and acfg.exists() and not (merged / "config.json").exists():
         merge_reranker(base, str(adapter_dir / "adapter"), merged)
         commit()
     mem = "--gpu-memory-utilization"
-    rr = None if api else serve([str(merged), "--served-model-name", "reranker",
+    rr = None if api or grep else serve([str(merged), "--served-model-name", "reranker",
                                  "--runner", "pooling", "--max-model-len", "2048", mem,
                                  str(c["rr_mem"])], RR_PORT)  # fmt: skip
     srv = serve([*MODELS[model], "--served-model-name", "policy",
@@ -139,13 +152,29 @@ def job(
                  *(["--reasoning-config", REASONING] if model == "qwen" else [])],
                 POLICY_PORT)  # fmt: skip
     emb, first_k = SEARCHES[search_setup]
-    search = Search(base, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
-                    first_k=first_k, sealed=split == "sealed")  # fmt: skip
-    for pid in [] if api else search.text:  # cut every page once, before threads share it
+    root = PROC / "test" if split == "sealed" else PROC
+    if grep:  # the agent reads the same pages and snippets; no Search object, no models
+        search = None
+        gtext = {pid: t for v in load_pages(True, root).values() for pid, t in v}  # snippets
+        gpages = {f: sorted(((pid, h.grep_norm(t)) for pid, t in v), key=lambda x: h.page_no(x[0]))
+                  for f, v in load_pages(False, root).items()}  # fmt: skip
+    else:
+        search = Search(base, rerank_url=f"http://localhost:{RR_PORT}", embed=emb,
+                        first_k=first_k, sealed=split == "sealed")  # fmt: skip
+        gtext = search.text
+    for pid in [] if api or grep else search.text:  # cut every page once, before threads share
         search.cut(pid)
     lock, cache, spent, searchlog = threading.Lock(), {}, [], []
 
     def safe_search(f, q, k):  # same query twice -> cached result
+        if grep and (f, q, k) not in cache:
+            t = time.time()
+            ranked = h.grep_search(gpages[f], q, first_k)
+            cache[f, q, k] = ranked[:k]
+            spent.append(time.time() - t)
+            searchlog.append({"filing": f, "query": q, "k": k, "grep": h.grep_keywords(q),
+                              "rerank": [[p, s] for p, s in ranked],
+                              "ms": {"grep": round(1000 * (time.time() - t), 1)}})  # fmt: skip
         if (f, q, k) not in cache:
             t = time.time()
             qvec = search.embed(q) if api else None  # an API call: outside the lock
@@ -173,13 +202,13 @@ def job(
                 cache[f, q] = search.first_stage(f, q)
         return cache[f, q]
 
-    root = PROC / "test" if split == "sealed" else PROC
     text = {pid: t for v in load_pages(False, root).values() for pid, t in v}
-    snip = {pid: t[: h.SNIPPET].replace("\n", " ") for pid, t in search.text.items()}
+    snip = {pid: t[: h.SNIPPET].replace("\n", " ") for pid, t in gtext.items()}
     sealed = split == "sealed"
     one = h.sealed_set() if sealed else h.dev_set()
     cross = h.sealed_cross() if sealed else h.cross_set()
-    qs = {"single": one, "cross": cross, "all": one + cross}
+    mism = h.sealed_mismatched() if sealed else []  # D81, sealed only
+    qs = {"single": one, "cross": cross, "all": one + cross, "mismatched": mism}  # never pooled
     qs = qs[segment][:smoke] if smoke else qs[segment]  # D64: cross = several reports each
     ids = {q["id"] for q in qs}
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -197,6 +226,9 @@ def job(
             samp = SAMPLING[mode] if sampling and model == "qwen" else {}
             url = f"http://localhost:{POLICY_PORT}/v1"
             cap = BUDGET.get(FROZEN_BUDGET if var in ("celledit", "inject") else var, {})
+            if model.startswith("gemma4"):
+                samp = GEMMA if sampling else {}
+                cap = cap | {"chat_template_kwargs": {"enable_thinking": mode == "think"}}
             chat = h.openai_chat(url, "policy", max_tokens=c["max_tokens"], **samp, **cap)
             path, wl = out_dir / f"{var}-s{s}.jsonl", threading.Lock()
             f = path.open("w", encoding="utf-8")

@@ -8,6 +8,7 @@ __pycache__/
 data/raw/
 data/processed/
 data/research/
+data/release/
 checkpoints/
 outputs/
 wandb/
@@ -18,4 +19,6 @@ wandb/
 # Local-only settings
 .claude/settings.local.json
 CLAUDE.local.md
-notes/
+/notes/
+/scratchpad/
+/*.log

@@ -1,0 +1,34 @@
+# Vision LoRA pilot B (docs/notes/vision_pilot_plan.md): Qwen3.5-4B + search LoRA, Modal L40S
+name: pilot-35-4b
+model: Qwen/Qwen3.5-4B
+revision: main            # resolved to a SHA at run time, logged in meta
+dtype: bfloat16           # Modal L40S: bf16 base + bf16 autocast, no scaler, no 4-bit
+attn: sdpa                # full-attention layers; Gated DeltaNet layers use the fla kernels
+dpi: 150                  # render as slim.eval.vision_search, then smart_resize to max_pixels
+max_pixels: 1048576       # 1,024 visual tokens per page (32 px per token), train and eval
+min_pixels: 4096
+query_instruction: Retrieve relevant documents for the query.   # the card's retrieval prompt
+query_max_len: 512
+seed: 0
+batch: 8                  # questions per step, one report; + their 8 gold pages + 8 hard negatives
+hard_top: 5               # hard negative drawn from the 5 hardest of rerank_train_negs
+epochs: 2
+tau: 0.02
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.01
+clip: 1.0
+lora:
+  r: 32                   # Qwen3-VL-Embedding repo's LoRA config (r 32, alpha 32)
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+ckpt_every: 50
+stop_h: 2.3               # Modal cost guard: job wall <= 3.3 h (~$9.6 at ~$2.9/h with CPU+RAM); smoke: ~8 s/step
+eval_base: true           # score the untrained model through the same code first
+eval_batch_pages: 8
+top_k: 100
+smoke_steps: 6
+smoke_questions: 8
+smoke_pages: 20
+gpu: L40S

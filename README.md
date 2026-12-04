@@ -19,7 +19,7 @@ Faithfulness is tested by changing the value in the cited cell, or removing the 
 
 The search stack is a hybrid first stage, then a reranker. A 2×2 design on the same questions: the embedder in the hybrid is off-the-shelf BGE-M3 or fine-tuned, and the reranker is untuned or LoRA-tuned (D52). A 5th arm re-mines the reranker's training negatives from the fine-tuned embedder's candidates. The cost claim: a trained first stage lets the reranker read the top 20 pages instead of the top 50 with no loss. Three off-the-shelf embedders under 1B all scored below BGE-M3, so BGE-M3 is the one fine-tuned. Runs are chosen on 3 held-out reports, and dev is scored once at the end. Paper 2 cites paper 1 for MAKOR and claims only the search result.
 
-Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); paper 1 cites paper 2 for MAKOR (D72). Paper 2 goes to the SIGIR 2027 Resource track (paper due 11 Feb 2027) (D80).
+Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); paper 1 cites paper 2 for MAKOR (D72). Paper 2 goes to the SIGIR 2027 Resource track (paper due 11 Feb 2027) (D80). Paper 3 (one Qwen3.5-4B base with four LoRAs) goes to EMNLP 2027 via ARR (~late May) (D89).
 
 **What goes where** (D40, D65):
 

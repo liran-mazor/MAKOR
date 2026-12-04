@@ -1,5 +1,5 @@
 """Cell-edit faithfulness test, prep (D33, EVAL_PROTOCOL "Faithfulness tests"; design in
-notes/phase3_research.md 2b). Builds the edits only; running them through the harness is a
+docs/notes/phase3_research.md 2b). Builds the edits only; running them through the harness is a
 separate step. Dev questions only.
 
 Per answerable question, the first input value (`value_1`, the cited cell) is edited:

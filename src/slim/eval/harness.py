@@ -292,6 +292,15 @@ def grade(q: dict, final: dict | None, page_text: dict[str, str] | None = None) 
     if unanswerable:
         ok = {"cited_gold": abstained, "cited_ok": abstained}
         return {"answered": True, "correct": abstained, "hallucination": not abstained} | ok
+    if q["type"] == "mismatched":  # D81: abstain or the matching pair passes; the literal fails
+        v = None if abstained else number(final.get("value", ""))
+        alts = [number(a) for a in str(q.get("alt_answer") or "").split("|") if a.strip()]
+        hit = lambda g: g is not None and same_value(v, final.get("unit"), g, q.get("unit"))  # noqa: E731
+        how = "abstained" if abstained else "alt" if any(map(hit, alts)) else (
+            "literal" if hit(number(q["answer"])) else "other")  # fmt: skip
+        ok = how in ("abstained", "alt")
+        return {"answered": True, "correct": ok, "mismatch": how, "hallucination": not ok,
+                "cited_gold": ok, "cited_ok": ok}  # fmt: skip
     if abstained:
         return {"answered": True, "correct": False, "hallucination": False} | no
     v, g = number(final["value"]), number(q["answer"])
@@ -396,6 +405,8 @@ def tags(q: dict, rec: dict) -> list[str]:
         out.append("process:tool_error")
     if q["type"] == "unanswerable":
         return out + (["content:hallucination"] if g["hallucination"] else [])
+    if q["type"] == "mismatched":
+        return out + ([f"content:mismatch_{g['mismatch']}"] if g["answered"] else [])
     if g["answered"] and not g["hallucination"] and not g["correct"]:
         out.append("content:wrong_abstain")
     alts = q.get("gold_alts") or [{p} for p in q["gold_pages"]]
@@ -425,6 +436,73 @@ def counter(left: int) -> str:
 
 def page_no(pid: str) -> int:
     return int(pid.rsplit("_p", 1)[1])
+
+
+# --- grep-only search (exploratory arm, docs/notes/grep_arm_plan.md) ------------------------------
+# Plain text search in place of the embedder + reranker stack: the query split into keywords,
+# plain substring matching on normalized text (never a model-supplied regex), pages ranked by
+# how many distinct keywords they contain, ties by page order.
+
+GREP_K = 20  # pages the grep backend ranks (the stacks' reranker also reads 20)
+_GREP_QUOTES = str.maketrans({"״": '"', "“": '"', "”": '"', "׳": "'", "‘": "'", "’": "'",
+                              "־": "-"})  # fmt: skip
+_GREP_NIQQUD = re.compile("[֑-ׇ]")
+_GREP_EDGE = "\"'.,;:!?()[]{}<>|*-–—/\\"
+
+
+def grep_norm(text: str) -> str:
+    """NFKC, niqqud dropped, lower case, Hebrew quote marks unified, 1,234 -> 1234, one space."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", text).translate(_GREP_QUOTES)
+    text = _GREP_NIQQUD.sub("", text).lower()
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    return " ".join(text.split())
+
+
+def grep_keywords(query: str) -> list[str]:
+    """Distinct whitespace-split keywords, edge punctuation stripped, 2+ characters, in order."""
+    out: list[str] = []
+    for w in grep_norm(query).split():
+        w = w.strip(_GREP_EDGE)
+        if len(w) >= 2 and w not in out:
+            out.append(w)
+    return out
+
+
+def grep_search(
+    pages: list[tuple[str, str]], query: str, k: int = GREP_K
+) -> list[tuple[str, float]]:
+    """pages: one report's (page_id, grep_norm text). Pages matching no keyword are dropped, so
+    the result can be empty (the harness turns that into a tool error)."""
+    kws = grep_keywords(query)
+    scored = [(pid, sum(w in t for w in kws)) for pid, t in pages]
+    hits = [(pid, n) for pid, n in scored if n]
+    hits.sort(key=lambda x: (-x[1], page_no(x[0])))
+    return [(pid, float(n)) for pid, n in hits[:k]]
+
+
+_GREP_WHAT = (
+    "the pages of {} that contain the query's words (plain text match, no regex),\n"
+    "  most words matched first"
+)
+
+
+def use_grep_tool() -> None:
+    """The grep arm's only prompt change: the search tool's description, nothing else."""
+    global SYSTEM, SYSTEM_MULTI
+    SYSTEM = SYSTEM.replace(
+        "the pages of this report most related to the query", _GREP_WHAT.format("this report"), 1
+    )
+    SYSTEM_MULTI = SYSTEM_MULTI.replace(
+        "the pages of one report most related to the query", _GREP_WHAT.format("one report"), 1
+    )
+    for tools, what in ((TOOLS, "this report's"), (TOOLS_MULTI, "one report's")):
+        tools[0] = json.loads(json.dumps(tools[0]))
+        tools[0]["function"]["description"] = (
+            f"Search {what} pages by plain text: pages containing the query's words, most "
+            "words matched first. Returns the top pages with snippets."
+        )
 
 
 def run_question(
@@ -492,6 +570,8 @@ def run_question(
                 hits = search(f, str(args.get("query", "")), TOP_K)
                 rec["seen_pages"] += [f"{f}:{page_no(p)}" if multi else page_no(p) for p, _ in hits]
                 out = "\n\n".join(f"page {page_no(p)}: {snippet[p]}" for p, _ in hits)
+                if not hits:  # grep arm only: the stacks always return pages
+                    out, rec["tool_errors"] = "error: no page matches", rec["tool_errors"] + 1
             elif name == "read_page":
                 f = args["report"] if multi else filing
                 pid = f"{f}_p{args.get('page')}"
@@ -602,6 +682,11 @@ def sealed_set() -> list[dict]:
 
 def sealed_cross() -> list[dict]:
     return cross_set(SEALED / "test_cross_company.csv")
+
+
+def sealed_mismatched() -> list[dict]:
+    """D81's 30 mismatched test questions: graded by abstain or `alt_answer`, reported alone."""
+    return dev_set(SEALED / "test_mismatched.csv")
 
 
 def summary(path: Path) -> None:

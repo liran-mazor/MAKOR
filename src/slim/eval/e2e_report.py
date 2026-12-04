@@ -1,7 +1,7 @@
 """End-to-end report (D75, D77): the same agent on three search stacks, k samples per question.
 
 Every number is an aggregate; nothing here prints or logs question text, ids or answers, so it
-is safe on the sealed records. Metrics (D77 metric rules, from notes/paper2_metrics.md):
+is safe on the sealed records. Metrics (D77 metric rules, from docs/notes/paper2_metrics.md):
   acc            answer right, answerable questions (mean over the k samples)
   pass^k, pass@k all k right / any of k right
   right+gold     right and cites a gold page

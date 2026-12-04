@@ -11,8 +11,10 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=2.11.0",
     "bm25s>=0.3.16",
+    "pyarrow>=26.0.1",
     "pymupdf>=1.28.2",
     "pymupdf4llm>=1.28.2",
+    "pyyaml>=6.0.3",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +30,19 @@ track = [
 aws = [
     "boto3>=1.44.11",
 ]
+train = [
+    "huggingface-hub>=2.4.0",
+    "numpy>=2.5.4",
+    "safetensors>=0.8.0",
+    "torch>=2.15.0",
+    "transformers>=5.23.0",
+    "wandb>=0.31.2",
+]
+
+# Paper 3 one-engine serving: vLLM loads this in every process (engine core included)
+[project.entry-points."vllm.general_plugins"]
+makor_last_hidden = "slim.serve.lasthidden:register"
+makor_vision_fp32 = "slim.serve.vision_fp32:register"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]

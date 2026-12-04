@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spot-check</title>
+<style>
+:root{--bg:#faf8f5;--fg:#1f1b16;--mut:#6b6258;--card:#fff;--line:#e3ddd4;--acc:#7a5636;--mark:#ffe08a}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1916;--fg:#eee8e0;--mut:#a89e92;--card:#24211d;
+--line:#3a352f;--acc:#cbbba3;--mark:#6b5410}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,"Segoe UI",Arial}
+main{max-width:1100px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;
+margin:10px 0}
+h1{font-size:19px;margin:4px 0 8px} .mut{color:var(--mut);font-size:13px}
+pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Consolas,monospace;
+margin:6px 0 0;max-height:420px;overflow:auto}
+mark{background:var(--mark);color:inherit;border-radius:2px}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;
+background:var(--card);color:var(--fg);cursor:pointer} button:hover{border-color:var(--acc)}
+input,textarea{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;
+background:var(--bg);color:var(--fg)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+.ltr{direction:ltr;text-align:left} .tag{font-size:12px;padding:1px 7px;border-radius:9px;
+border:1px solid var(--acc);color:var(--acc)} .hit{cursor:pointer;padding:4px 0;
+border-bottom:1px solid var(--line)} .hit:hover{background:var(--bg)}
+#dots span{display:inline-block;width:12px;height:12px;border-radius:50%;margin:0 2px;
+border:1px solid var(--mut);cursor:pointer} #dots .right{background:#4a8a4a}
+#dots .wrong{background:#b44} #dots .cur{outline:2px solid var(--acc)}
+#toast{position:fixed;bottom:14px;left:14px;background:var(--acc);color:var(--bg);padding:6px 12px;
+border-radius:6px;display:none}
+</style></head><body><main>
+<div class="row"><b>בדיקה ידנית · שאלות אנליסטים</b><span id="dots"></span></div>
+<div id="q"></div>
+<div class="card"><b>חיפוש בדוח</b>
+ <div class="row"><input id="sq" size="40" placeholder="מחרוזת, למשל 15,362.5 או פיקדונות לזמן קצוב">
+ <button onclick="doSearch()">חפש</button><span class="mut" id="scount"></span></div>
+ <div id="hits"></div><div id="opened"></div></div>
+</main><div id="toast"></div>
+<script>
+let S=null,Q=null,N=0;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';
+ setTimeout(()=>e.style.display='none',1400)}
+async function api(u,body){const r=await fetch(u,body?{method:'POST',body:JSON.stringify(body)}:{});
+ const j=await r.json(); if(j.error){alert(j.error);throw j.error} return j}
+function dots(){$('dots').innerHTML=S.items.map((it,i)=>
+ `<span title="${esc(it.id)}" class="${it.verdict||''} ${i===N?'cur':''}" onclick="go(${i})"></span>`).join('')}
+async function go(n){N=Math.max(0,Math.min(n,S.items.length-1));Q=await api('/api/q?n='+N);render();dots();
+ $('hits').innerHTML='';$('opened').innerHTML='';$('scount').textContent=''}
+function pageCard(p){if(p.missing)return `<div class="card">${esc(p.page_id)}: page not in corpus</div>`;
+ return `<div class="card"><div class="row"><b class="ltr">${esc(p.page_id)}</b><span class="tag">${esc(p.role)}</span></div><pre>${p.html}</pre></div>`}
+function render(){const q=Q,a=q.answer||{},p=q.proposal;
+ const prop=p?`<div class="card"><b>הצעת הבדיקה שלי:</b> <span class="tag">${esc(p.verdict)}</span>
+  ${p.add_pages.length?`<div class="ltr">add: ${p.add_pages.map(esc).join(', ')}</div>`:''}
+  ${p.remove_pages.length?`<div class="ltr">remove: ${p.remove_pages.map(esc).join(', ')}</div>`:''}
+  <div class="ltr mut">${esc(p.reason)}</div>
+  ${p.verdict!=='ok'?`<div class="row"><button onclick="send('fix_accept')">לקבל את התיקון</button>
+  <button onclick="send('fix_reject')">לדחות את התיקון</button>
+  <span class="mut">${a.fix?'החלטה: '+esc(a.fix):''}</span></div>`:''}</div>`:'';
+ $('q').innerHTML=`<div class="card"><div class="row mut ltr">${N+1} / ${S.items.length} · ${esc(q.id)} · ${esc(q.sector)} · ${esc(q.why)}</div>
+ <h1>${esc(q.question)}</h1>
+ <div><b>ערכים:</b><ul>${q.values.map(v=>`<li>${esc(v)}</li>`).join('')}</ul></div>
+ <div class="ltr mut"><b>how_found:</b> ${esc(q.how_found)}</div></div>
+ ${prop}
+ <div class="card"><div class="row">
+  <button onclick="send('right')">✓ נכון</button>
+  <input id="note" size="40" placeholder="הערה (חובה ל'שגוי')" value="${esc(a.verdict==='wrong'?a.note:'')}">
+  <button onclick="wrong()">✗ שגוי</button>
+  <span class="mut">${a.verdict?'נשמר: '+esc(a.verdict):''}</span></div>
+ <div class="row"><input id="mp" class="ltr" size="26" placeholder="${esc(q.filing)}_p123">
+  <button onclick="missing()">עמוד חסר</button>
+  <span class="mut ltr">${(a.missing||[]).map(esc).join(', ')}</span></div>
+ <div class="row"><button onclick="go(N-1)">→ הקודם</button><button onclick="go(N+1)">הבא ←</button></div></div>
+ ${q.pages.map(pageCard).join('')}`}
+async function send(action,extra={}){S=await api('/api/answer',{id:Q.id,action,...extra});
+ toast('נשמר');const n=N; if(action==='right'||action==='wrong'){await go(n+1>S.items.length-1?n:n+1)}
+ else{await go(n)}}
+function wrong(){const note=$('note').value.trim(); if(!note){alert('כתוב הערה');return} send('wrong',{note})}
+function missing(){let v=$('mp').value.trim(); if(/^\d+$/.test(v))v=Q.filing+'_p'+v;
+ if(!v){alert('מספר עמוד');return} send('missing_page',{page_id:v})}
+async function doSearch(){const s=$('sq').value; const h=await api('/api/search?filing='+encodeURIComponent(Q.filing)+'&q='+encodeURIComponent(s));
+ $('scount').textContent=h.length+' עמודים'+(h.length>=60?' (מוצגים 60)':'');
+ $('hits').innerHTML=h.map(x=>`<div class="hit" onclick="openPage('${x.page_id}')"><b class="ltr">p${x.page}</b> ${x.snippet}</div>`).join('')}
+async function openPage(id){const p=await api('/api/page?id='+encodeURIComponent(id)+'&qid='+encodeURIComponent(Q.id));
+ $('opened').innerHTML=pageCard(p);$('mp').value=id;$('opened').scrollIntoView({behavior:'smooth'})}
+$('sq').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch()});
+(async()=>{S=await api('/api/state');await go(S.pos)})();
+</script></body></html>

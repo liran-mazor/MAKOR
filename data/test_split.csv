@@ -15,10 +15,10 @@ libra,insurer,unseen,True
 altshuler,capital_market,unseen,True
 meitav,capital_market,seen,True
 morinvest,capital_market,seen,True
-morgemel,capital_market,unseen,False
+morgemel,capital_market,seen,False
 ibi,capital_market,unseen,True
 tase,capital_market,seen,True
-isracard,credit,seen,True
+isracard,credit,unseen,True
 max,credit,seen,False
 mimunyashir,credit,unseen,False
 opal,credit,unseen,False

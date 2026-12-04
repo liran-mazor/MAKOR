@@ -2,8 +2,10 @@
 # this file only builds the image, mounts the volumes and saves the records locally.
 # Run: uvx modal run runs/modal_jobs/harness_r2.py --adapter 20261120-1412-2568b7b/frac1.0
 # D73 end-to-end stacks: --search base --adapter none (untrained) or --search r3 --adapter 06b-s0
-# (MAKOR); the adapter must be on the slim-rerank-runs volume. Modal runs every container in
-# gVisor, which stands in for the nsjail outer wall that RunPod pods would not start (2026-11-26).
+# (MAKOR); --search grep --adapter none is the exploratory grep-only arm
+# (docs/notes/grep_arm_plan.md); the adapter must be on the slim-rerank-runs volume.
+# Modal runs every container in gVisor, which stands in for the nsjail outer wall that RunPod
+# pods would not start (2026-11-26).
 import json
 import os
 import subprocess
@@ -63,7 +65,7 @@ def _run(adapter, variants, tag, smoke=0, model="qwen", k=1, segment="single", s
          search="r3", split="dev") -> list[dict]:  # fmt: skip
     from slim.eval import embed_pages
 
-    if search != "api":  # pages added since encoding (D69); the API arm's vectors are complete
+    if search not in ("api", "grep"):  # pages added since encoding (D69); API vectors complete
         embed_pages.main("ft-b" if search == "r3" else "bgem3", sealed=split == "sealed")
     out = Path(f"/runs/harness-r2/{tag}")
     return job(Path(f"/runs/{adapter}"), out, variants, smoke, model, k, segment,

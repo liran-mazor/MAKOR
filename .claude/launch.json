@@ -2,21 +2,6 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "scroll-sketch",
-      "runtimeExecutable": "uv",
-      "runtimeArgs": [
-        "run",
-        "--no-project",
-        "python",
-        "-m",
-        "http.server",
-        "8765",
-        "--directory",
-        "C:/Users/PC/AppData/Local/Temp/claude/d8b798ccdc8a3add/9078dac3-f8c7-4105-bf06-b3e7f6ee7987/scratchpad/sketch"
-      ],
-      "port": 8765
-    },
-    {
       "name": "timeline-docs",
       "runtimeExecutable": "uv",
       "runtimeArgs": [
@@ -30,6 +15,29 @@
         "C:/Users/PC/liran/slim/docs"
       ],
       "port": 8766
+    },
+    {
+      "name": "sealed-audit",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--no-project",
+        "python",
+        "-m",
+        "http.server",
+        "8767",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "C:/Users/PC/liran/slim/data/processed/test/review/audit491"
+      ],
+      "port": 8767
+    },
+    {
+      "name": "spotcheck",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "python", "-m", "slim.eval.spotcheck"],
+      "port": 8768
     }
   ]
 }

@@ -186,6 +186,81 @@ def rerank(model: str) -> None:
                 print(f"{model}: {len(out)}/{len(qs)}", flush=True)
 
 
+VOYAGE_USD = {"voyage-4-large": 0.12, "rerank-3": 0.05}  # $/M tokens, docs.voyageai.com 2026-12-04
+VOYAGE_CAP = 2.0  # $ cap for the held-out Voyage fill-in (Liran, 2026-12-04)
+
+
+def voyage_held() -> None:
+    """Voyage on the 504 held-out questions, as its dev / sealed runs (D77), so the paper 2
+    leaderboard has no held-out blank: voyage-4-large embeds the held-out +ctx pages and the
+    questions (query / document input types, API truncation), and rerank-3 scores each
+    question's MAKOR-Embed hybrid top 20 (ft-b@20, the list every held-out reranker reads),
+    full page text, truncation on. Billed tokens are counted; stops before passing VOYAGE_CAP
+    (as if no free tokens were left). Writes embed_out/voyage-4-large/held/ and
+    stage2/grid/scores-rerank-3.json; resumable."""
+    from slim.eval.stage2 import _grid_lists
+
+    load_env()
+    key = {"Authorization": f"Bearer {os.environ['VOYAGE_API_KEY']}"}
+    qs = held_questions()
+    log = GRID / "voyage_held_usage.json"
+    used = json.loads(log.read_text()) if log.exists() else {"voyage-4-large": 0, "rerank-3": 0}
+
+    def spend() -> float:
+        return sum(VOYAGE_USD[m] * n / 1e6 for m, n in used.items())
+
+    def call(url: str, body: dict, model: str) -> dict:
+        if spend() > VOYAGE_CAP:
+            raise SystemExit(f"Voyage spend ${spend():.2f} passed the ${VOYAGE_CAP} cap; stopped")
+        res = _post(url, body, key)
+        used[model] += res["usage"]["total_tokens"]
+        log.write_text(json.dumps(used))
+        return res
+
+    d = OUT / "voyage-4-large" / "held"
+    if not (d / "pages_ctx.npy").exists():
+        pages = corpus_pages(CORPUS)
+        held = [(pid, t) for f, v in pages.items() if f.split("_")[0] in HELD for pid, t in v]
+
+        def emb(texts: list[str], query: bool) -> np.ndarray:
+            out = []
+            for i in range(0, len(texts), 32):  # 32 pages stay under 120K tokens per call
+                kind = "query" if query else "document"
+                body = {"model": "voyage-4-large", "input": texts[i : i + 32],
+                        "truncation": True, "input_type": kind}  # fmt: skip
+                res = call("https://api.voyageai.com/v1/embeddings", body, "voyage-4-large")
+                out += [e["embedding"] for e in sorted(res["data"], key=lambda e: e["index"])]
+            x = np.array(out, dtype=np.float32)
+            return x / np.linalg.norm(x, axis=1, keepdims=True)
+
+        Q = emb([q["question"] for q in qs], True)
+        P = emb([t for _, t in held], False)
+        d.mkdir(parents=True, exist_ok=True)
+        np.save(d / "q.npy", Q)
+        np.save(d / "pages_ctx.npy", P)
+        (d / "ids.json").write_text(json.dumps([pid for pid, _ in held]))
+        (d / "qids.json").write_text(json.dumps([q["id"] for q in qs]))
+        print(f"voyage-4-large: {len(qs)} questions, {len(held)} pages; ${spend():.3f}")
+    _, lists = _grid_lists()
+    top = lists["ft-b@20"]
+    text = json.loads((PROC / "train_search/modal/pages.json").read_text(encoding="utf-8"))
+    text |= json.loads((GRID / "union_pages.json").read_text(encoding="utf-8"))
+    qtext = {q["id"]: q["question"] for q in qs}
+    path = GRID / "scores-rerank-3.json"
+    out = json.loads(path.read_text()) if path.exists() else {}
+    for i, qid in enumerate([q for q in top if q not in out], 1):
+        ids = top[qid]
+        body = {"model": "rerank-3", "query": qtext[qid], "documents": [text[p] for p in ids],
+                "truncation": True}  # fmt: skip
+        res = call("https://api.voyageai.com/v1/rerank", body, "rerank-3")
+        out[qid] = [[ids[r["index"]], r["relevance_score"]] for r in res["data"]]
+        if i % 50 == 0:
+            path.write_text(json.dumps(out), encoding="utf-8")
+            print(f"rerank-3: {len(out)}/{len(top)}; ${spend():.3f}", flush=True)
+    path.write_text(json.dumps(out), encoding="utf-8")
+    print(f"rerank-3: {len(out)} questions; tokens {used}; at list price ${spend():.3f}")
+
+
 def report() -> None:
     from slim.eval.stage2 import _grid_lists
 
@@ -307,4 +382,5 @@ def by_company() -> None:
 if __name__ == "__main__":
     cmds = {"embed": embed, "embed_dev": embed_dev, "rerank": rerank, "report": report}
     cmds["by_company"] = by_company
+    cmds["voyage_held"] = voyage_held
     cmds[sys.argv[1]](*sys.argv[2:])

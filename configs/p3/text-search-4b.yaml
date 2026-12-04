@@ -1,0 +1,30 @@
+# Paper 3 (D89) text-search LoRA on the one base: question + page text, last-token InfoNCE as the
+# page-image pilot (configs/vision/pilot-35-4b.yaml); data = paper 2's embedder groups (D65).
+# Run: python -m slim.train.text_lora configs/p3/text-search-4b.yaml --data data/processed/embed_train --out OUT
+name: text-search-4b
+kind: embed
+model: Qwen/Qwen3.5-4B
+revision: main            # resolved to a SHA at run time
+dtype: bfloat16
+attn: sdpa
+groups_file: groups.jsonl # slim.data.embed_train_data groups: 3,391 groups, 2,229 questions, 15 reports
+pages_file: pages.json
+query_instruction: Retrieve relevant documents for the query.   # as the vision pilot
+page_instruction: "Represent the user's input."                 # as the vision pilot's pages
+max_query_tokens: 128     # paper 2's embedder setting
+max_page_tokens: 2048
+per_step: 8               # questions per step (no two groups of one question)
+negs: 1                   # hard negatives per question, drawn from the first neg_pool
+neg_pool: 15
+epochs: 2
+tau: 0.02
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.01
+clip: 1.0
+seed: 0
+lora:                     # same targets and rank as the page-image LoRA (one max_lora_rank in vLLM)
+  r: 32
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'

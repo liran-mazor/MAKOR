@@ -7,7 +7,7 @@
 # dies with the laptop.
 # Needs RUNPOD_API_KEY in .env and the adapter in data/processed/rerank_adapter/<adapter>/adapter
 #   (uvx modal volume get slim-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
-# Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 ...]
+# Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 --model gemma4-e4b ...]
 #   env: ADAPTER (default the D52 pick), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
 #   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50;
 #   base = BGE-M3, reranker reads 20), ADAPTER=none for the untrained 0.6B reranker (D72)
@@ -39,7 +39,9 @@ print(json.dumps(r['data']))" "$1" "${2:-null}"
 json() { python -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 
 SHA=$(git rev-parse --short HEAD)
-TAG="$(date +%Y%m%d-%H%M)-$SHA-qwen-runpod-${VARIANTS//,/+}"
+MODEL=qwen  # the --model argument, if any, names the run
+for ((i = 1; i < $#; i++)); do [ "${!i}" = --model ] && { j=$((i + 1)); MODEL=${!j}; }; done
+TAG="$(date +%Y%m%d-%H%M)-$SHA-$MODEL-runpod-${VARIANTS//,/+}"
 [ "$SEARCH" = r3 ] && [ "$ADAPTER" = 20261120-1412-2568b7b/frac1.0 ] || TAG="$TAG-$SEARCH-${ADAPTER////_}"  # D72 stacks
 TMP=$(mktemp -d)
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/key"

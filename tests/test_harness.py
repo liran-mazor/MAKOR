@@ -1,7 +1,9 @@
 """Harness tests with a scripted model: answer checks, grading, turn counter, failure tags."""
 
+import importlib
 import json
 
+from slim.eval import harness as h
 from slim.eval.harness import check_answer, grade, number, run_question
 
 PAGES = {f"acme_2025_FY_p{i}": f"page {i} text" for i in (1, 2, 3)}
@@ -184,3 +186,92 @@ def test_empty_search_is_a_tool_error_not_a_search():  # D75: the Gemini API rej
     turns = scripted([call("search", query="  ")], [call("answer", not_in_report=True)])
     r = run_question(Q, turns, boom, PAGES, SNIP, 6)
     assert r["tool_errors"] == 1 and r["seen_pages"] == [] and r["grade"]["answered"]
+
+
+def test_mismatched_passes_on_abstain_or_matching_pair():  # D81
+    q = {"type": "mismatched", "answer": "42.0", "alt_answer": "8.97", "unit": "%",
+         "gold_pages": {13}}  # fmt: skip
+    ans = lambda v: {"value": v, "unit": "%", "pages": [13]}  # noqa: E731
+    assert grade(q, {"not_in_report": True}) | {} == grade(q, {"not_in_report": "true"})
+    assert grade(q, {"not_in_report": True})["mismatch"] == "abstained"
+    assert grade(q, ans("8.97"))["correct"] and grade(q, ans("8.97"))["mismatch"] == "alt"
+    lit = grade(q, ans("42.0"))
+    assert not lit["correct"] and lit["mismatch"] == "literal" and lit["hallucination"]
+    assert grade(q, ans("17"))["mismatch"] == "other"
+    assert grade(q | {"alt_answer": ""}, ans("8.97"))["mismatch"] == "other"
+    assert not grade(q, None)["answered"]
+    two = q | {"alt_answer": "8.97|9.5"}  # two defensible matching pairs, both pass
+    assert grade(two, ans("9.5"))["mismatch"] == "alt" and grade(two, ans("8.97"))["correct"]
+
+
+# --- grep-only search arm (docs/notes/grep_arm_plan.md) ---
+
+F = "acme_2025_FY"
+
+
+def pages(*texts):
+    return [(f"{F}_p{i}", h.grep_norm(t)) for i, t in enumerate(texts, 1)]
+
+
+def ids(hits):
+    return [h.page_no(p) for p, _ in hits]
+
+
+def test_ranked_by_matched_keyword_count():
+    ps = pages("רווח נקי", "הכנסות", "רווח נקי והכנסות", "רווח")
+    hits = h.grep_search(ps, "רווח נקי הכנסות")
+    assert ids(hits) == [3, 1, 2, 4] and [s for _, s in hits] == [3.0, 2.0, 1.0, 1.0]
+
+
+def test_ties_by_page_order_not_input_order():
+    ps = list(reversed(pages("x רווח", "y רווח", "z רווח")))
+    assert ids(h.grep_search(ps, "רווח")) == [1, 2, 3]
+
+
+def test_repeated_keyword_counts_once_and_top_k():
+    ps = pages(*["רווח רווח רווח"] + ["רווח נקי"] * 30)
+    hits = h.grep_search(ps, "רווח רווח נקי")
+    assert len(hits) == h.GREP_K == 20 and ids(hits)[:2] == [2, 3] and hits[-1][1] == 2.0
+
+
+def test_normalization():
+    ps = pages('סה״כ 1,234 אלפי ש"ח', "שָׁלוֹם", "Net Profit")
+    assert ids(h.grep_search(ps, 'סה"כ')) == [1]  # gershayim == ascii quote
+    assert ids(h.grep_search(ps, "1234")) == [1]  # thousands comma dropped
+    assert ids(h.grep_search(ps, "שלום")) == [2]  # niqqud dropped
+    assert ids(h.grep_search(ps, "net PROFIT")) == [3]  # case
+    assert h.grep_keywords('  "רווח", (נקי)  ו ') == ["רווח", "נקי"]  # edges, 1-char dropped
+
+
+def test_regex_is_plain_text():
+    ps = pages("abc", "a.c")
+    assert ids(h.grep_search(ps, "a.c")) == [2]
+    assert h.grep_search(ps, "a.*") == []  # no regex: ".*" is matched literally
+
+
+def test_empty_result_is_a_tool_error():
+    def grep(filing, query, k):
+        return h.grep_search(pages("page one", "page two"), query, k)[:k]
+
+    turns = scripted([call("search", query="דיבידנד")], [call("answer", not_in_report=True)])
+    r = h.run_question(Q, turns, grep, {f"{F}_p1": "x"}, {}, 6)
+    assert r["tool_errors"] == 1 and r["seen_pages"] == []
+    assert "error: no page matches" in r["messages"][3]["content"]
+
+
+def test_grep_prompt_changes_only_the_search_description():
+    before = (h.SYSTEM, h.SYSTEM_MULTI, json_tools())
+    try:
+        h.use_grep_tool()
+        assert "plain text match" in h.SYSTEM and "plain text match" in h.SYSTEM_MULTI
+        assert h.SYSTEM.replace(h._GREP_WHAT.format("this report"), "") == before[0].replace(
+            "the pages of this report most related to the query", ""
+        )
+        after = json_tools()
+        assert after[1:] == before[2][1:] and after[0] != before[2][0]
+    finally:
+        importlib.reload(h)
+
+
+def json_tools():
+    return [t["function"]["description"] for t in h.TOOLS]

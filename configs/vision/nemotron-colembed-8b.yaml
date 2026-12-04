@@ -1,0 +1,14 @@
+# Exploratory vision first stage on the held-out split (docs/notes/vision_search_plan.md)
+name: nemotron-colembed-8b
+kind: nemotron
+model: nvidia/nemotron-colembed-vl-8b-v2
+revision: 34b640612f311ed05a6c7c62c6564847ed555f5f   # main on 2026-12-03
+dtype: bfloat16
+attn: flash_attention_2    # model card
+dpi: 150                   # render above the cap; the processor resizes to its default max_pixels (802,816), the card setting
+batch_pages: 8             # model card example
+batch_queries: 8
+score_batch: 128           # get_scores default
+top_k: 100
+gpu: L40S
+smoke_extra_pages: 30      # smoke: gold pages + this many first pages per report
