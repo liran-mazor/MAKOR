@@ -19,8 +19,12 @@ is reloaded and the main run continues, so the main run is the same with or with
 
 Logged to W&B (project makor-cpt): config, git SHA, seed, tokens, GPU-hours, and per-step loss
 split by source; `loss/report` is the seen-report training loss the D83 stop rule reads.
+`eval_sets` (slim.data.cpt_eval_sets): mean token loss on fixed sets, before training (pass 0),
+after every pass and at the end of every decay branch, logged as pass/eval/<set> and
+branch<d>/eval/<set>; `eval/heldout` pools the held-out general-text sets (forgetting). Per-block
+losses go to <out>/eval.jsonl for paired error bars.
 
-    python -m slim.train.cpt configs/cpt/raw.yaml --seed 0 --out /out [--max-steps N]
+    python -m slim.train.cpt configs/cpt/raw.yaml --seed 0 --out /out [--max-steps N] [--lr X]
 """
 
 import argparse
@@ -58,6 +62,18 @@ def load_config(path: str | Path) -> dict:
     if cfg.get("match_tokens_of"):
         cfg["match_tokens_of"] = str(path.parent / cfg["match_tokens_of"])
     return cfg
+
+
+def with_lr(cfg: dict, lr: float | None) -> dict:
+    """`--lr` override (LR sweep): a copy of the config with that peak LR. None: unchanged."""
+    return cfg if lr is None else cfg | {"lr": lr, "lr_override": lr}
+
+
+def run_name(cfg: dict, seed: int) -> str:
+    """<arm>-s<seed>, plus -lr<peak> when the LR was overridden, so sweep runs never share a
+    W&B id or an output directory."""
+    name = f"{cfg['arm']}-s{seed}"
+    return name + (f"-lr{cfg['lr_override']:g}" if cfg.get("lr_override") is not None else "")
 
 
 def report_source(cfg: dict) -> str | None:
@@ -162,6 +178,33 @@ def plan(total_steps: int, passes: int, doses: list[int], decay_frac: float, war
     return out
 
 
+def pack_blocks(docs: list[np.ndarray], seq: int, max_blocks: int) -> np.ndarray:
+    """Eval set: documents (each ending in the separator) joined in file order and cut into
+    at most `max_blocks` blocks of `seq` tokens, as training packs them; the rest is dropped."""
+    flat = np.concatenate(docs).astype(np.int32)
+    n = min(len(flat) // seq, max_blocks)
+    if n == 0:
+        raise ValueError(f"eval set has {len(flat)} tokens, less than one block of {seq}")
+    return flat[: n * seq].reshape(n, seq)
+
+
+def sep_id(tok) -> int:
+    sep = tok.convert_tokens_to_ids(SEP_TOKEN)
+    if sep is None or sep == tok.unk_token_id:
+        sep = tok.eos_token_id
+    return sep
+
+
+def eval_sets(cfg: dict, tok) -> dict[str, tuple[str, np.ndarray]]:
+    """name -> (group, blocks) for every entry of `eval_sets` (none: {})."""
+    sep = sep_id(tok)
+    return {
+        n: (s.get("group", n), pack_blocks(tokenize_jsonl(tok, s["path"], sep),
+                                           cfg["seq_len"], cfg["eval_blocks"]))
+        for n, s in (cfg.get("eval_sets") or {}).items()
+    }  # fmt: skip
+
+
 def tokenize_jsonl(tok, path: str | Path, sep: int) -> list[np.ndarray]:
     out = []
     with open(path, encoding="utf-8") as f:
@@ -173,9 +216,7 @@ def tokenize_jsonl(tok, path: str | Path, sep: int) -> list[np.ndarray]:
 
 
 def stream_for(cfg: dict, tok, seed: int) -> tuple[np.ndarray, np.ndarray, list[str], dict]:
-    sep = tok.convert_tokens_to_ids(SEP_TOKEN)
-    if sep is None or sep == tok.unk_token_id:
-        sep = tok.eos_token_id
+    sep = sep_id(tok)
     docs = {n: tokenize_jsonl(tok, s["path"], sep) for n, s in cfg["sources"].items()}
     rep = report_source(cfg)
     if not cfg.get("match_tokens_of"):
@@ -307,7 +348,9 @@ def git_sha() -> str:
 class Run:
     """One seed of one arm. `log(dict)` receives every metric (W&B in main, a list in tests)."""
 
-    def __init__(self, cfg, model, tokens, src, names, seed, out: Path, log, gpus=1, dtypes=None):
+    def __init__(
+        self, cfg, model, tokens, src, names, seed, out: Path, log, gpus=1, dtypes=None, evals=None
+    ):
         import torch
 
         self.cfg, self.model, self.names, self.seed, self.out, self.log = (
@@ -320,6 +363,7 @@ class Run:
         )
         self.out.mkdir(parents=True, exist_ok=True)
         self.dtypes = dtypes or {}  # export dtype per key: F32 stays F32, the rest bf16
+        self.evals = evals or {}  # name -> (group, [n, seq] token blocks); see eval_sets
         model.config.use_cache = False
         if cfg.get("grad_checkpointing", True):
             model.activation_checkpointing_enable(  # transformers 5 name; v6 drops the old one
@@ -439,6 +483,41 @@ class Run:
             m[f"{prefix}loss/report"] = m[f"{prefix}loss/{rep}"]
         return m
 
+    # -- loss on the eval sets (no gradient)
+    def evaluate(self) -> dict[str, list[float]]:
+        """Mean token loss of every block of every eval set."""
+        import torch
+
+        was = self.model.training
+        self.model.eval()
+        out = {}
+        cuda = self.dev.type == "cuda"
+        with torch.no_grad(), torch.autocast(self.dev.type, dtype=torch.bfloat16, enabled=cuda):
+            for name, (_, blocks) in self.evals.items():
+                losses = []
+                for i in range(0, len(blocks), self.micro):
+                    x = torch.from_numpy(blocks[i : i + self.micro].astype(np.int64)).to(self.dev)
+                    ce = chunked_ce(self.model, x, self.cfg.get("loss_chunk", 1024))
+                    losses += ce.view(len(x), -1).double().mean(1).tolist()
+                out[name] = losses
+        self.model.train(was)
+        return out
+
+    def eval_metrics(self, prefix: str, tag: str, step: int) -> dict:
+        """Evaluate, append per-block losses to eval.jsonl, return {prefix}eval/* means."""
+        if not self.evals:
+            return {}
+        res = self.evaluate()
+        with (self.out / "eval.jsonl").open("a", encoding="utf-8") as f:
+            for name, losses in res.items():
+                row = {"tag": tag, "step": step, "set": name, "group": self.evals[name][0]}
+                f.write(json.dumps(row | {"losses": losses}) + "\n")
+        m = {f"{prefix}eval/{n}": float(np.mean(v)) for n, v in res.items()}
+        held = [x for n, v in res.items() if self.evals[n][0] == "heldout" for x in v]
+        if held:
+            m[f"{prefix}eval/heldout"] = float(np.mean(held))
+        return m
+
     def export(self, dose: int, tok) -> Path:
         """Weights in the starting checkpoint's key names (save_pretrained maps them) and
         dtypes: tensors stored F32 there (A_log, linear-attention norms) stay F32, rest bf16."""
@@ -476,6 +555,9 @@ class Run:
         p = f"branch{dose}/"
         for s in range(start, start + decay):
             self.log(self.step(s, sched, p))
+        if self.evals:
+            end = start + decay
+            self.log({f"{p}step": end} | self.eval_metrics(p, f"dose{dose}", end))
         on_export(dose, self.export(dose, tok))
         self.progress["branches_done"].append(dose)
         self.progress_path.write_text(json.dumps(self.progress))
@@ -485,15 +567,19 @@ class Run:
         tok=None,
         max_steps: int | None = None,
         on_export=lambda d, p: None,
-        branches: bool = True,
+        branches: bool | list[int] = True,
     ):
         main = self.cfg["passes"]
         step = self.load_state() if (self.out / "state.pt").exists() else 0
-        starts = {self.plan[d][0]: d for d in self.cfg.get("doses", []) if branches}
+        # branches: True = every dose in the config, a list = only those doses, False = none
+        doses = self.cfg.get("doses", []) if branches is True else (branches or [])
+        starts = {self.plan[d][0]: d for d in doses}
         end = self.total if max_steps is None else min(self.total, max_steps)
         sched = self.scheduler(main, step)
         save_every = self.cfg["save_every_steps"]
         pass_sum = pass_n = 0.0
+        if step == 0 and self.evals:  # the starting model: dose 0
+            self.log({"pass/index": 0} | self.eval_metrics("pass/", "pass0", 0))
         while step < end:
             d = starts.get(step)
             if d is not None and d not in self.progress["branches_done"]:
@@ -514,10 +600,14 @@ class Run:
                 print(json.dumps({k: round(v, 4) for k, v in m.items()}), flush=True)
             if "train/loss/report" in m:
                 pass_sum, pass_n = pass_sum + m["train/loss/report"], pass_n + 1
-            if math.floor(step / self.spp) > math.floor((step - 1) / self.spp) and pass_n:
-                m["pass/report_loss"] = pass_sum / pass_n  # mean over the pass just finished
-                m["pass/index"] = math.floor(step / self.spp)
-                pass_sum = pass_n = 0.0
+            if math.floor(step / self.spp) > math.floor((step - 1) / self.spp):
+                k = math.floor(step / self.spp)
+                if pass_n:
+                    m["pass/report_loss"] = pass_sum / pass_n  # mean over the pass just finished
+                    pass_sum = pass_n = 0.0
+                if "pass/report_loss" in m or self.evals:
+                    m["pass/index"] = k
+                m |= self.eval_metrics("pass/", f"pass{k}", step)
             self.log(m)
             if step % save_every == 0 and step < self.total:
                 self.save_state(step)
@@ -549,19 +639,22 @@ def main():
     ap.add_argument(
         "--max-steps", type=int, help="smoke: stop early, save+reload, export locally, no push"
     )
+    ap.add_argument("--lr", type=float, help="peak LR override (LR sweep); names the run")
     a = ap.parse_args()
 
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    cfg = load_config(a.config)
+    cfg = with_lr(load_config(a.config), a.lr)
     random.seed(a.seed)
     np.random.seed(a.seed)
     torch.manual_seed(a.seed)
-    name = f"{cfg['arm']}-s{a.seed}"
+    name = run_name(cfg, a.seed)
     out = Path(a.out) / name
     tok = AutoTokenizer.from_pretrained(cfg["model"])
     tokens, src, names, stats = stream_for(cfg, tok, a.seed)
+    evals = eval_sets(cfg, tok)
+    stats["eval_blocks"] = {n: len(b) for n, (_, b) in evals.items()}
     if not a.max_steps and cfg.get("hf_repo") and not os.environ.get("HF_TOKEN"):
         raise SystemExit("HF_TOKEN missing: exported doses could not leave the pod")
     from huggingface_hub import snapshot_download
@@ -603,7 +696,7 @@ def main():
     for d in cfg.get("doses", []):
         wb.define_metric(f"branch{d}/step")
         wb.define_metric(f"branch{d}/*", step_metric=f"branch{d}/step")
-    run = Run(cfg, model, tokens, src, names, a.seed, out, wb.log, dtypes=dtypes)
+    run = Run(cfg, model, tokens, src, names, a.seed, out, wb.log, dtypes=dtypes, evals=evals)
     wb.summary.update(
         {
             "total_steps": run.total,
@@ -618,7 +711,9 @@ def main():
         if cfg.get("hf_repo") and not a.max_steps:
             push(cfg["hf_repo"], name, dose, path)
 
-    branches = a.seed in cfg.get("branch_seeds", [])
+    # branch_seeds: a list of seeds (every dose) or {seed: [doses]} (D90: seeds 1-2 get 1 and 4)
+    bs = cfg.get("branch_seeds", [])
+    branches = bs.get(a.seed, False) if isinstance(bs, dict) else a.seed in bs
     export_fn = on_export if not a.max_steps else lambda d, p: None
     step = run.train(tok, a.max_steps, export_fn, branches)
     if a.max_steps:  # smoke: the save/reload and export paths a full run takes, no weights pushed

@@ -14,7 +14,7 @@ sources:
 seq_len: 4096
 micro_batch: 4           # bench 2026-12-02: micro 4 + Liger fastest on A100 (4,493 tok/s vs 3,787), W&B 8bb8643b99b0
 grad_accum: 4           # 4 x 4 x 4,096 = 65,536 tokens per step, as before; ~165 steps per pass at ~10.9M tokens
-lr: 2.0e-5              # peak, unchecked default; full fine-tune, fp32 master weights, bf16 autocast
+lr: 1.0e-5              # peak, picked by the 3-rate test (D83 addendum, 2026-12-04); full fine-tune, fp32 master weights, bf16 autocast
 optim: adamw_8bit       # bitsandbytes AdamW8bit, arXiv 2110.02861; `adamw` = fp32 states
 # Memory on one GPU, estimated not measured (text model ~4.2B params, fp32 master weights):
 #   adamw      16 B/param = ~67 GB + ~8 GB bf16 autocast weight copies + ~3-5 GB activations
@@ -34,6 +34,16 @@ decay_type: 1-sqrt      # arXiv 2405.18392
 doses: [1, 2, 4, 8]     # decay branches; 16 is the main run's own decay (D82)
 branch_seeds: []
 save_every_steps: 200   # full resume state (~48 GB), overwritten
+
+# Loss on fixed sets before training, after every pass and at every dose (cpt.py eval_sets;
+# files from slim.data.cpt_eval_sets): held-out general text (forgetting) and Phoenix dev pages.
+eval_sets:
+  heldout_hebrew_web: {group: heldout, path: data/processed/cpt_corpus/heldout_hebrew_web.jsonl}
+  heldout_english_web: {group: heldout, path: data/processed/cpt_corpus/heldout_english_web.jsonl}
+  heldout_python: {group: heldout, path: data/processed/cpt_corpus/heldout_python.jsonl}
+  heldout_math: {group: heldout, path: data/processed/cpt_corpus/heldout_math.jsonl}
+  phoenix_dev: {group: phoenix_dev, path: data/processed/cpt_corpus/eval_phoenix_dev.jsonl}
+eval_blocks: 48         # per set, of seq_len tokens (~196K tokens; ~1 min for all 5 on an A100)
 
 wandb_project: makor-cpt
 hf_repo: LiranMazor/makor-cpt   # private; <arm>-s<seed>/dose-NN

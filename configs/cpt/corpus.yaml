@@ -49,6 +49,13 @@ passes: 16
 fresh_each_pass: true
 draw_passes: 16
 
+# Loss sets cpt.py scores before training and after every pass (slim.data.cpt_eval_sets):
+# held-out general text (the draw continued past the training draw, same filters, no training
+# id) and a sample of Phoenix's dev pages (phoenix_dev above; dev only, never sealed).
+eval_sets:
+  tokens: 200000       # per set, before packing into seq_len blocks
+  seed: 0
+
 general:
   seed: 0
   # General share of each pass per arm; the draw covers the largest, +margin, unique pages.

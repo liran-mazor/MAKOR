@@ -234,6 +234,13 @@ def run_once(tmp_path, name, branches):
     return r, logs, exports
 
 
+def test_branches_as_dose_list(tmp_path):
+    _, logs, exports = run_once(tmp_path, "listed", branches=[2])
+    _, logs_none, exports_none = run_once(tmp_path, "empty", branches=[])
+    assert any("branch2/lr" in m for m in logs) and 2 in exports
+    assert not any("branch2/lr" in m for m in logs_none) and 2 not in exports_none
+
+
 def test_lr_schedule_and_branch_restore(tmp_path):
     r, logs, exports = run_once(tmp_path, "with", branches=True)
     _, logs_nb, exports_nb = run_once(tmp_path, "without", branches=False)
@@ -433,3 +440,60 @@ def test_chat_vector_tiny_model(tmp_path):
         Qwen3_5ForConditionalGeneration.from_pretrained(tmp_path / "merged"),
         Qwen3_5ForConditionalGeneration,
     )
+
+
+# ---------------------------------------------------------------- LR override, eval sets
+
+
+def test_lr_override_names_the_run():
+    from slim.train.cpt import run_name, with_lr
+
+    cfg = {"arm": "raw", "lr": 2e-5}
+    assert with_lr(cfg, None) is cfg and run_name(cfg, 0) == "raw-s0"
+    c = with_lr(cfg, 5e-5)
+    assert c["lr"] == 5e-5 and cfg["lr"] == 2e-5  # the loaded config is not changed
+    names = {run_name(with_lr(cfg, lr), 0) for lr in (1e-5, 2e-5, 5e-5)}
+    assert names == {"raw-s0-lr1e-05", "raw-s0-lr2e-05", "raw-s0-lr5e-05"}
+
+
+def test_pack_blocks():
+    from slim.train.cpt import pack_blocks
+
+    d = [np.arange(1, 8, dtype=np.int32), np.arange(10, 15, dtype=np.int32)]  # 12 tokens
+    b = pack_blocks(d, 5, 10)
+    assert b.shape == (2, 5) and b.ravel().tolist() == [1, 2, 3, 4, 5, 6, 7, 10, 11, 12]
+    assert pack_blocks(d, 5, 1).shape == (1, 5)
+    with pytest.raises(ValueError):
+        pack_blocks(d, 20, 3)
+
+
+def test_eval_sets_logged_every_pass_and_dose_without_changing_training(tmp_path):
+    from slim.train.cpt import Run
+
+    rng = np.random.default_rng(3)
+    evals = {
+        "heldout_a": ("heldout", rng.integers(1, 64, (3, 16)).astype(np.int32)),
+        "heldout_b": ("heldout", rng.integers(1, 64, (2, 16)).astype(np.int32)),
+        "dev": ("dev", rng.integers(1, 64, (2, 16)).astype(np.int32)),
+    }
+    _, model = tiny_causal(tmp_path)
+    tokens, src, names, _ = tiny_stream()
+    logs = []
+    r = Run(TRAIN, model, tokens, src, names, 0, tmp_path / "ev", logs.append, evals=evals)
+    r.train(None, branches=True)
+    _, plain, _ = run_once(tmp_path, "plain", branches=True)
+    assert [m["train/loss"] for m in logs if "train/loss" in m] == pytest.approx(
+        [m["train/loss"] for m in plain if "train/loss" in m], rel=1e-5
+    )
+    passes = [m for m in logs if "pass/eval/heldout" in m]
+    assert [m["pass/index"] for m in passes] == [0, 1, 2, 3, 4]
+    p0 = passes[0]
+    pooled = (3 * p0["pass/eval/heldout_a"] + 2 * p0["pass/eval/heldout_b"]) / 5  # block-weighted
+    assert p0["pass/eval/heldout"] == pytest.approx(pooled, rel=1e-6)
+    assert "pass/eval/dev" in p0
+    br = [m for m in logs if "branch2/eval/heldout" in m]
+    assert len(br) == 1 and br[0]["branch2/step"] == sum(r.plan[2])
+    rows = [json.loads(x) for x in (tmp_path / "ev" / "eval.jsonl").read_text().splitlines()]
+    assert len(rows) == 6 * 3 and {len(x["losses"]) for x in rows if x["set"] == "heldout_a"} == {3}
+    assert {x["tag"] for x in rows} == {"pass0", "pass1", "pass2", "pass3", "pass4", "dose2"}
+    assert model.training  # back in train mode after each eval

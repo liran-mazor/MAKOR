@@ -22,6 +22,7 @@ ARM=$(uv run python -c "from slim.train.cpt import load_config; print(load_confi
 FILES=$(uv run python -c "
 from slim.train.cpt import load_config
 c = load_config('$CFG'); fs = ['$CFG'] + [s['path'] for s in c['sources'].values()]
+fs += [s['path'] for s in (c.get('eval_sets') or {}).values()]  # held-out + dev loss sets
 if c.get('match_tokens_of'):
     m = load_config(c['match_tokens_of']); fs.append(c['match_tokens_of'].replace('\\\\', '/'))
     fs += [s['path'] for s in m['sources'].values() if s.get('kind') == 'report']

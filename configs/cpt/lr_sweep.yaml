@@ -1,0 +1,51 @@
+# Peak-LR sweep before the 7 real runs (D83 addendum): the raw arm's config, seed 0, cut to the
+# first 2 passes + their own decay (the same stream as raw-s0's first 2 passes, as its dose-2
+# branch), no branches, no weights pushed. The peak LR comes from the command line:
+#   bash runs/runpod/cpt_lr.sh 2e-5      (python -m slim.train.cpt ... --lr 2e-5)
+# Code: src/slim/train/cpt.py. Data paths are written by src/slim/data/ (corpus builder,
+# FineWeb filter); JSONL, one document per line, field `text`.
+arm: raw-lrsweep
+model: Qwen/Qwen3.5-4B-Base
+passes: 2               # sweep: 2 passes, then decay
+sources:
+  reports: {kind: report, path: data/processed/cpt_corpus/reports_raw.jsonl}   # ~77.5% of each pass
+  hebrew_web: {share: 0.09, path: data/processed/cpt_corpus/hebrew_web.jsonl}    # FineWeb2-HQ-Plus heb_Hebr, filtered
+  english_web: {share: 0.045, path: data/processed/cpt_corpus/english_web.jsonl} # FineWeb-Edu
+  python: {share: 0.045, path: data/processed/cpt_corpus/python.jsonl}           # Stack-Edu
+  math: {share: 0.045, path: data/processed/cpt_corpus/math.jsonl}               # FineMath
+
+seq_len: 4096
+micro_batch: 4           # bench 2026-12-02: micro 4 + Liger fastest on A100 (4,493 tok/s vs 3,787), W&B 8bb8643b99b0
+grad_accum: 4           # 4 x 4 x 4,096 = 65,536 tokens per step, as before; ~165 steps per pass at ~10.9M tokens
+lr: 2.0e-5              # overridden by --lr; full fine-tune, fp32 master weights, bf16 autocast
+optim: adamw_8bit       # bitsandbytes AdamW8bit, arXiv 2110.02861; `adamw` = fp32 states
+# Memory on one GPU, estimated not measured (text model ~4.2B params, fp32 master weights):
+#   adamw      16 B/param = ~67 GB + ~8 GB bf16 autocast weight copies + ~3-5 GB activations
+#              -> ~80 GB: no margin on an 80 GB H100
+#   adamw_8bit 10 B/param = ~42 GB + ~8 + ~3-5 -> ~55 GB: fits 80 GB with ~25 GB to spare.
+#   48 GB does not fit either way; it would need bf16 master weights (updates at LR 2e-5 fall
+#   below bf16 precision) or optimizer CPU offload.
+grad_checkpointing: true
+liger: true             # RMSNorm + SwiGLU kernels (no RoPE kernel for Qwen3.5)
+loss_chunk: 1024        # tokens per lm_head + loss chunk (vocab 248,320)
+betas: [0.9, 0.95]
+weight_decay: 0.1
+grad_clip: 1.0
+warmup_steps: 20
+decay_frac: 0.15        # last 15% of each dose's steps decay to 0 (D82: 10-20%)
+decay_type: 1-sqrt      # arXiv 2405.18392
+doses: []
+branch_seeds: []
+save_every_steps: 100000  # no resume state: a failed sweep run is rerun
+
+# Loss on fixed sets before training, after every pass and at every dose (cpt.py eval_sets;
+# files from slim.data.cpt_eval_sets): held-out general text (forgetting) and Phoenix dev pages.
+eval_sets:
+  heldout_hebrew_web: {group: heldout, path: data/processed/cpt_corpus/heldout_hebrew_web.jsonl}
+  heldout_english_web: {group: heldout, path: data/processed/cpt_corpus/heldout_english_web.jsonl}
+  heldout_python: {group: heldout, path: data/processed/cpt_corpus/heldout_python.jsonl}
+  heldout_math: {group: heldout, path: data/processed/cpt_corpus/heldout_math.jsonl}
+  phoenix_dev: {group: phoenix_dev, path: data/processed/cpt_corpus/eval_phoenix_dev.jsonl}
+eval_blocks: 48         # per set, of seq_len tokens (~196K tokens; ~1 min for all 5 on an A100)
+
+wandb_project: makor-cpt

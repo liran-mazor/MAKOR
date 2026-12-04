@@ -197,12 +197,16 @@ def draw(
     max_hits: int = 1,
     sample: int | None = None,
     sink: Callable[[dict, str], None] | None = None,
+    exclude: frozenset = frozenset(),
 ) -> tuple[list[dict], Counter]:
     """Kept pages in draw order; `sink(row, text)` gets each kept page's text as it is drawn,
-    so the training file is written from the same single pass over the row groups."""
+    so the training file is written from the same single pass over the row groups. `exclude`:
+    ids never kept (the held-out draw passes the training draw's ids)."""
     kept, why, total, ids = [], Counter(), 0, set()
     for seen, (f, g, i, rec) in enumerate(rows, start=1):
         r = reason(rec, src, domains, overlap, max_hits)
+        if not r and rec[src["id"]] in exclude:
+            r = "in_training_draw"
         if not r and rec[src["id"]] in ids:
             r = "duplicate_id"  # a page never goes in twice
         why[r or "kept"] += 1
