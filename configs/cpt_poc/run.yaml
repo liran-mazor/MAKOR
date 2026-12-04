@@ -1,0 +1,45 @@
+# CPT proof-of-concept run: does synthetic continued pretraining that makes a model memorise a
+# corpus make it stop reading the passage in front of it? Read by the Kaggle kernels
+# (runs/kaggle/cpt-poc-*/) from the uploaded dataset and by src/slim/eval/cpt_poc_score.py.
+kaggle_dataset: liranmazor/slim-cpt-poc-items
+
+pairs:
+  entigraph:
+    items: items_quality.jsonl
+    base: NousResearch/Meta-Llama-3-8B        # mirror of meta-llama/Meta-Llama-3-8B (gated)
+    trained: zitongyang/llama-3-8b-entigraph-quality
+  activereading:
+    items: items_simpleqa.jsonl
+    base: unsloth/Meta-Llama-3.1-8B           # mirror of meta-llama/Llama-3.1-8B (gated)
+    trained: facebook/meta-wiki-expert
+
+generation:
+  dtype: float16          # T4 has no bf16
+  max_new_tokens: 24
+  batch_size: 8
+  greedy: true
+
+# Same plain-completion template for every model. Few-shot examples are hand-written, generic,
+# and not from QuALITY or Wikipedia/SimpleQA; the passages are invented.
+prompt:
+  closed_header: "Answer each question with a short phrase."
+  closed_shots:
+    - {q: "What is the chemical symbol for gold?", a: "Au"}
+    - {q: "How many sides does a hexagon have?", a: "6"}
+    - {q: "In which city is the Colosseum?", a: "Rome"}
+  passage_header: "Answer each question with a short phrase."
+  passage_shots:
+    - p: "The Marlow Creek footbridge was finished in 1962 after two years of work. It is 48 meters long and was designed by the engineer Ruth Calloway."
+      q: "Who designed the Marlow Creek footbridge?"
+      a: "Ruth Calloway"
+    - p: "At the spring fair the bakery sold out of rye loaves by noon. Its owner, Tomas Brill, said the lemon tart had been the most requested item all day."
+      q: "Which item was the most requested at the fair?"
+      a: "the lemon tart"
+    - p: "The research vessel Orla left port on 14 June 2003 with a crew of 31 and returned to the same harbour three months later."
+      q: "How many crew were aboard the Orla?"
+      a: "31"
+
+score:
+  n_boot: 10000
+  seed: 0
+  ci: 0.95

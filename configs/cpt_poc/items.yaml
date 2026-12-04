@@ -1,0 +1,34 @@
+# Test items for the CPT proof-of-concept: does synthetic continued pretraining make a model
+# stop reading the document in front of it? Items only; no model runs here.
+seed: 7
+model: claude-opus-5-5
+effort: low
+price_in_per_mtok: 4.0         # USD, Claude API list price, checked 2026-11-30
+price_out_per_mtok: 20.0
+budget_usd: 5.0                # the build stops calling the API once spend passes this
+batch: true                    # Message Batches API for uncached calls (half price)
+batch_discount: 0.5
+batch_poll_s: 30
+workers: 8
+
+window:
+  min_words: 300
+  max_words: 800
+  target_words: 500
+
+quality:                       # pair A: EntiGraph (QuALITY v1.0.1 train+dev, deduped)
+  target_items: 300
+  max_per_article: 3
+  articles: 115                # articles sampled; one passage each
+  qa_per_call: 5               # candidates asked for per passage
+  skip_head_frac: 0.08         # start passages after the title / transcriber note
+
+simpleqa:                      # pair B: Active Reading (SimpleQA, Wikipedia-sourced)
+  target_items: 300
+  candidates: 820              # questions tried, in a seeded random order
+  max_answer_words: 6
+  fetch_workers: 1
+  user_agent: "cpt-poc-items/0.1 (research script; public Wikipedia API)"
+
+hand_check:
+  per_pair: 30

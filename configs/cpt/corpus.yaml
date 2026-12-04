@@ -1,0 +1,141 @@
+# Continued-pretraining corpus (D26, D71, D78, D83). Built by:
+#   uv run python -m slim.data.cpt_corpus configs/cpt/corpus.yaml          (report part)
+#   uv run python -m slim.data.cpt_corpus configs/cpt/corpus.yaml synthetic  (synthetic arm's)
+#   uv run python -m slim.data.overlap_audit configs/cpt/corpus.yaml       (unseen-page audit)
+#   uv run python -m slim.data.general_text configs/cpt/corpus.yaml [--sample N]  (general part)
+out_dir: data/processed/cpt_corpus
+
+reports:
+  # Text form: each page as the harness's read_page tool builds it
+  # (slim.eval.search_test.load_pages, no context lines), full length: no PAGE_CAP.
+  # Seen sealed reports come from the two split files, never listed by hand.
+  test_split: data/test_split.csv     # slice == seen -> <company>_2026_Q3 under test_root
+  faith_split: data/faith_split.csv   # slice == seen -> <company>_2026_Q3 under faith_root
+  test_root: data/processed/test
+  faith_root: data/processed/faith
+  # Phoenix Financial's own filings. D78: phoenix_2026_Q2 is Phoenix Gamma's report, stays out.
+  dev_root: data/processed
+  phoenix_dev: [phoenix_2025_FY, phoenix_2026_Q1, phoenixfin_2026_Q2]
+  # Phoenix 2023-2024 (D71). Local Docling parse, labels in pretrain_root/page_labels.csv.
+  pretrain_root: data/processed/pretrain
+  phoenix_history: [phoenix_2023_Q1, phoenix_2023_Q2, phoenix_2023_Q3, phoenix_2023_FY,
+                    phoenix_2024_Q1, phoenix_2024_Q2, phoenix_2024_Q3, phoenix_2024_FY]
+  manifest: data/manifest.csv
+  # Companies that must never enter the corpus: Phoenix Gamma (D78), Isracard (D84; its
+  # text is in Delek's report, an unseen faithfulness report).
+  excluded_companies: [phoenixgamma, isracard]
+  # Reports allowed to have no parsed pages; any other missing report fails the build.
+  # Clal is seen in the test split but its Q3 2026 report was not out in time (D71).
+  expected_missing: [clal_2026_Q3]
+
+# Synthetic arm's report file (D79, D83): the final Opus paraphrase cut, token-matched to the
+# raw arm (slim.data.rewrite.trim). `python -m slim.data.cpt_corpus <this> synthetic` copies it
+# to <out_dir>/reports_synthetic.jsonl as {doc, page, text}, checking every page is in the raw file.
+synthetic:
+  rewrites: data/processed/rewrite/opus_full/paraphrase_qa_numcheck2/trimmed.jsonl
+
+tokenizer: Qwen/Qwen3.5-4B-Base  # tokenizer files only
+
+# Share of per-pass tokens (D83): reports 75-80%, Hebrew web 8-10%, the rest 4-5% each.
+shares:
+  reports: 0.775
+  hebrew_web: 0.09
+  english_web: 0.045
+  python: 0.045
+  math: 0.045
+passes: 16
+# Fresh general text every pass, no page repeated: the draw covers 16 passes of unique pages
+# (manifest rows in draw order with a running token count; pass k takes the k-th slice).
+fresh_each_pass: true
+draw_passes: 16
+
+general:
+  seed: 0
+  # General share of each pass per arm; the draw covers the largest, +margin, unique pages.
+  arms:
+    raw: {hebrew_web: 0.09, english_web: 0.045, python: 0.045, math: 0.045}
+    placebo: {hebrew_web: 0.4, english_web: 0.2, python: 0.2, math: 0.2}  # configs/cpt/placebo.yaml
+  margin: 0.02
+  ngram: 13            # words; a page sharing >= ngram_max_hits 13-grams with any report is dropped
+  ngram_max_hits: 1
+  # n-gram reference: every parsed report page we hold (corpus, unseen sealed, other dev
+  # filings), so no general page can carry report text into training.
+  ngram_roots: [data/processed, data/processed/test, data/processed/faith, data/processed/pretrain]
+  sources:
+    hebrew_web:
+      repo: epfml/FineWeb2-HQ-Plus
+      files: heb_Hebr/*.parquet
+      id: id
+      url: url
+    english_web:
+      repo: HuggingFaceFW/fineweb-edu
+      files: sample/10BT/*.parquet
+      id: id
+      url: url
+    python:
+      # The official HuggingFaceTB/stack-edu (Python) holds blob ids only; each file's text is
+      # fetched from Software Heritage's public S3 bucket (anonymous; dataset card recipe),
+      # decoded with its src_encoding, cached locally (gzip as served).
+      repo: HuggingFaceTB/stack-edu
+      files: Python/*.parquet
+      id: blob_id
+      url: null
+      text_from: {bucket: softwareheritage, prefix: content/, cache: data/raw/swh_content,
+                  columns: [src_encoding]}
+      log_fields: [repo_name, path, license_type, detected_licenses]
+    math:
+      repo: HuggingFaceTB/finemath
+      files: finemath-4plus/*.parquet
+      id: url
+      url: url
+  # Domains dropped from the web sources (suffix match, so subdomains go too).
+  blocked_domains:
+    # Maya, TASE, Phoenix
+    - tase.co.il
+    - fnx.co.il
+    - phoenix-financial.co.il
+    - phoenixfinancial.co.il
+    - excellence.co.il
+    # Issuers of our test, faithfulness and dev reports (best-effort map)
+    - bankhapoalim.co.il
+    - poalim.co.il
+    - leumi.co.il
+    - discountbank.co.il
+    - mizrahi-tefahot.co.il
+    - bankjerusalem.co.il
+    - fibi.co.il
+    - harel-group.co.il
+    - harel.co.il
+    - clalbit.co.il
+    - clal.co.il
+    - menoramivt.co.il
+    - menora.co.il
+    - migdal.co.il
+    - ayalon-ins.co.il
+    - libra.co.il
+    - as-invest.co.il
+    - altshul.co.il
+    - meitav.co.il
+    - more.co.il
+    - ibi.co.il
+    - isracard.co.il
+    - max.co.il
+    - peninsula.co.il
+    - opalbalance.co.il
+    - yashir.co.il
+    - idi.co.il
+    - azrieli.com
+    - melisron.co.il
+    - bezeq.co.il
+    - delek-group.com
+    - elal.com
+    - elal.co.il
+    - strauss-group.com
+    - strauss-group.co.il
+    - bigcenters.co.il
+    - opc-energy.com
+    - shapir.co.il
+    - weshare.co.il
+    - greystone.co.il
+    - analyst.co.il
+    - orsh.co.il

@@ -1,0 +1,35 @@
+# Paraphrase and question-answer rewrites, in the style of WRAP ("Rephrasing the Web",
+# arXiv 2401.16380): one call per page and style, cycling through the styles until the page's
+# token budget is used. Every output is training text.
+# 2026-12-02, after the writer bake-off's blind read (Opus 5.5 is the writer, D83 update):
+# restate in new words (prose copied 50-88% of the page), no meta talk about the page or the
+# instructions, name the entity the page is about (not the parent from the report title), and
+# the parser's running-heading line is stripped before the page is shown (strip_heading).
+# The bake-off prompt is kept in data/processed/rewrite/bakeoff/opus/paraphrase_qa/meta.json.
+name: paraphrase_qa
+strip_heading: true
+system: >-
+  אתה כותב מחדש עמודים מדוחות כספיים של חברות ציבוריות בעברית. כללים: כל מספר שאתה כותב חייב
+  להופיע בעמוד בדיוק כפי שהוא מודפס בו; אל תחשב מספרים חדשים ואל תעגל. נסח את התוכן מחדש
+  במילים שלך: אל תעתיק משפטים או קטעי משפטים מהעמוד; רק המספרים, השמות והמונחים המקצועיים
+  נשארים כמו בעמוד. ציין בשמה את הישות שהעמוד עוסק בה, כפי שהיא כתובה בעמוד (למשל חברה בת,
+  קרן, מגזר או תאגיד אחר); את שם החברה המדווחת מכותרת הדוח ציין רק כשהעמוד עוסק בה עצמה. אל
+  תוסיף שנה, תאריך או תקופת דוח שאינם כתובים בעמוד עצמו. אל תזכיר מספרי עמודים. אל תוסיף ידע
+  שאינו בעמוד. כסה את כל העובדות שבעמוד. כתוב רק את הטקסט עצמו, כטקסט שעומד בפני עצמו: בלי
+  פתיח או סיכום על מה שתכתוב, בלי להזכיר את "העמוד", את המקור, את ההוראות או את סגנון הכתיבה.
+user: |-
+  דוח: {report}
+
+  העמוד:
+  <page>
+  {page}
+  </page>
+
+  {style}
+styles:
+  - כתוב מחדש את תוכן העמוד כפרוזה רציפה וברורה, בסגנון ערך אנציקלופדי.
+  - כתוב את תוכן העמוד כסדרה של שאלות ותשובות. כל שאלה עומדת בפני עצמה ומציינת את הישות שהיא
+    עוסקת בה; כל תשובה מביאה את הנתון המדויק מהעמוד.
+  - כתוב מחדש את תוכן העמוד בשפה פשוטה, כאילו אתה מסביר אותו למשקיע שאינו מומחה.
+  - כתוב את תוכן העמוד כסדרה של שאלות ותשובות בסגנון ראיון עם סמנכ"ל הכספים, שבו כל תשובה
+    מביאה נתונים מדויקים מהעמוד.

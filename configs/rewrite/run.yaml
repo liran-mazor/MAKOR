@@ -1,0 +1,142 @@
+# Rewrite test (D83 point 4, feeds Q20): which rewrite technique puts the most facts of a
+# financial report into a 4B model's weights. Phoenix's dev reports only; never a test or
+# faithfulness report. Read by src/slim/data/rewrite.py and src/slim/eval/rewrite_metrics.py.
+seed: 0
+
+# Phoenix Financial's dev reports. NOT phoenix_2026_Q2.pdf: that file is Phoenix Gamma.
+reports:
+  phoenix_2025_FY: "הפניקס פיננסים בע\"מ – דוח תקופתי לשנת 2025"
+  phoenix_2026_Q1: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון הראשון של 2026"
+  phoenixfin_2026_Q2: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון השני של 2026"
+
+pages:
+  min_chars: 200            # skip near-empty pages (covers, blank separators)
+  # text = what the harness's read_page serves (load_pages(False), cut at harness.PAGE_CAP)
+
+techniques: [entigraph, active_reading, paraphrase_qa]   # configs/rewrite/<name>.yaml
+
+# Token-matched budget: every technique writes the same number of output tokens per page,
+# `ratio` times the page's own tokens, so a difference between arms is the form of the text,
+# not its amount. After the number check, `rewrite_metrics --match` trims each page to the
+# smallest kept total across techniques.
+budget:
+  ratio: 1.0                # output tokens per source token, per technique: matched to the raw
+                            # page (D79), set 2026-12-02 (was 3.0) for the Kaggle T4 budget
+  min_tokens: 0             # per page (raw-matched: a short page gets one call, trimmed later)
+  max_tokens: 12000         # per page
+  chars_per_token: 3.37     # Qwen3.5 tokenizer, measured on the 30 GEPA slice pages 2026-12-02
+                            # (was 2.4, an estimate: ~1.4M source tokens, not ~2.0M)
+  tokenizer: Qwen/Qwen3.5-4B-Base   # counts kept rewrite text for the top-up (2026-12-03)
+  call_tokens: 1200         # visible output tokens asked for per call
+  topup_rounds: 1           # pages whose kept output is under budget get more calls, once
+  topup_cap: 2.0            # at most this many times a page's first-pass call count
+
+# Writer backend (Q20 is open: which model writes the rewrites). Pick with --writer.
+writers:
+  opus:
+    backend: anthropic_batch
+    model: claude-opus-5-5
+    effort: low             # thinking cannot be turned off on Opus 5.5; low keeps it short
+    thinking_headroom: 6800 # added to max_tokens: thinking tokens count against it; was 2000
+                            # (15 of 68 bake-off calls cut at 3,200), 8,000 total from 2026-12-02
+    price_in_per_mtok: 4.0  # USD list price, checked 2026-12-01 (claude-api skill table)
+    price_out_per_mtok: 20.0
+    batch_discount: 0.5
+    poll_s: 60
+    chunk: 1000             # calls per batch; each finished batch is cached and its spend
+                            # logged, so a spend stop or a rerun lands between batches
+    budget_usd: 400         # stop submitting once estimated spend passes this
+  sonnet:                   # cheaper writer check (pilot 2026-12-02), same settings as opus
+    backend: anthropic_batch
+    model: claude-sonnet-5-5
+    effort: low             # adaptive thinking (default on Sonnet 5.5); low keeps it short
+    thinking_headroom: 6800
+    price_in_per_mtok: 2.0  # USD list price, checked 2026-12-02 (claude-api skill table)
+    price_out_per_mtok: 10.0
+    batch_discount: 0.5
+    poll_s: 60
+    budget_usd: 400
+  qwen:
+    backend: openai_compat  # vLLM `vllm serve <model>` on a rented GPU
+    base_url: http://localhost:8000/v1
+    model: Qwen/Qwen3.5-27B # placeholder until Q20 is settled
+    extra_body:
+      temperature: 0.7
+      chat_template_kwargs: {enable_thinking: false}
+    workers: 64
+    gpu_usd_per_hr: 2.69    # RunPod RTX PRO 6000 rate in COST_MODEL (2026-11-25); set to the pod used
+    budget_usd: 50
+
+  qwen_kaggle:              # Q20 settled by Liran 2026-12-02: Qwen3.5-27B, 4-bit, vLLM, Kaggle 2xT4
+    backend: vllm_offline   # in-process vLLM inside runs/kaggle/rewrite-qwen (no server)
+    model: cyankiwi/Qwen3.5-27B-AWQ-4bit  # W4A16 g32, 18.7 GiB; Qwen's own GPTQ (28 GiB,
+                            # 13.5 GiB per T4 loaded) left no KV cache room (run 2, 2026-12-02)
+    engine:                 # vllm.LLM kwargs; T4 = sm75: fp16, no bf16
+      tensor_parallel_size: 2
+      dtype: float16
+      max_model_len: 10240  # a 15,000-char page (PAGE_CAP) + prompt + 1,200 out
+      gpu_memory_utilization: 0.92
+      max_num_seqs: 64
+      language_model_only: true
+      seed: 0
+    sampling: {temperature: 0.7, top_p: 0.8, top_k: 20}   # Qwen3.5 non-thinking defaults
+    chat_template_kwargs: {enable_thinking: false}
+    chunk: 512              # calls per vLLM batch; each finished chunk is cached on disk
+    gpu_usd_per_hr: 0.0     # Kaggle free tier; GPU-hours logged from wall clock
+    budget_usd: 0
+
+# Full run (D83 update 2026-12-03): the raw CPT arm's 31 reports, pages from
+# slim.data.cpt_corpus on `corpus` (the source of truth), driven by runs/rewrite_opus.py full.
+# Titles fill {report}: the legal name printed on each report's first pages.
+full:
+  corpus: configs/cpt/corpus.yaml
+  # Budget overrides for this run (Liran, 2026-12-03): the dry run gave $269 first pass and
+  # $344 with the top-up at ratio 1.0 (~3,640 Opus input tokens a call: sealed bank pages are
+  # long); ratio 0.9 with no top-up keeps ~8.6M Qwen tokens for ~$253 (cap $255). The first
+  # pass already overshoots the 8.41M total, so the top-up only refilled short pages.
+  budget: {ratio: 0.9, topup_rounds: 0}
+  # Re-filter (D83 update 2026-12-03): the number check changed after the run, so the cached
+  # rewrites are checked again and cut to the raw arm's tokens (`runs/rewrite_opus.py
+  # refilter`, no API calls). Output goes next to the first check's, in <technique>_<tag>/.
+  refilter:
+    tag: numcheck2
+    target_tokens: 8407621  # raw arm, per pass (data/processed/cpt_corpus/reports_stats.json)
+    seed: 0                 # seeds the cut (slim.data.rewrite.trim)
+  titles:
+    poalim_2026_Q3: "בנק הפועלים בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    mizrahi_2026_Q3: "בנק מזרחי טפחות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    benleumi_2026_Q3: "הבנק הבינלאומי הראשון לישראל בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    phoenix_2026_Q3: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    harelinvest_2026_Q3: "הראל השקעות בביטוח ושירותים פיננסים בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    meitav_2026_Q3: "מיטב בית השקעות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    morinvest_2026_Q3: "י.ד. מור השקעות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    morgemel_2026_Q3: "מור גמל ופנסיה בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    tase_2026_Q3: "הבורסה לניירות ערך בתל אביב בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    max_2026_Q3: "מקס איט פיננסים בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    peninsula_2026_Q3: "קבוצת פנינסולה בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    orsh_2026_Q3: "אורשי ג.ש. בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    analyst_2026_Q3: "אנליסט אי. אמ. אס. שרותי ניהול השקעות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    yaakov_2026_Q3: "יעקב פיננסים והשקעות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    malran_2026_Q3: "מ.ל.ר.ן פרויקטים ומסחר בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    navi_2026_Q3: "נאוי גרופ בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    strauss_2026_Q3: "שטראוס גרופ בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    big_2026_Q3: "ביג מרכזי קניות בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    opc_2026_Q3: "או.פי.סי אנרגיה בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    shapir_2026_Q3: "שפיר הנדסה ותעשיה בע\"מ – דוח רבעוני לרבעון השלישי של 2026"
+    phoenix_2025_FY: "הפניקס פיננסים בע\"מ – דוח תקופתי לשנת 2025"
+    phoenix_2026_Q1: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון הראשון של 2026"
+    phoenixfin_2026_Q2: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון השני של 2026"
+    phoenix_2023_Q1: "הפניקס אחזקות בע\"מ – דוח רבעוני לרבעון הראשון של 2023"
+    phoenix_2023_Q2: "הפניקס אחזקות בע\"מ – דוח רבעוני לרבעון השני של 2023"
+    phoenix_2023_Q3: "הפניקס אחזקות בע\"מ – דוח רבעוני לרבעון השלישי של 2023"
+    phoenix_2023_FY: "הפניקס אחזקות בע\"מ – דוח תקופתי לשנת 2023"
+    phoenix_2024_Q1: "הפניקס אחזקות בע\"מ – דוח רבעוני לרבעון הראשון של 2024"
+    phoenix_2024_Q2: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון השני של 2024"
+    phoenix_2024_Q3: "הפניקס פיננסים בע\"מ – דוח רבעוני לרבעון השלישי של 2024"
+    phoenix_2024_FY: "הפניקס פיננסים בע\"מ – דוח תקופתי לשנת 2024"
+  # blind quality sample: non-sealed reports only (Phoenix dev and 2023-2024)
+  blind_reports: [phoenix_2025_FY, phoenix_2026_Q1, phoenixfin_2026_Q2, phoenix_2023_Q1,
+                  phoenix_2023_Q2, phoenix_2023_Q3, phoenix_2023_FY, phoenix_2024_Q1,
+                  phoenix_2024_Q2, phoenix_2024_Q3, phoenix_2024_FY]
+
+out: data/processed/rewrite  # <technique>/<writer>/{steps,rewrites}.jsonl + meta.json

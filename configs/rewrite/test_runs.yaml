@@ -1,0 +1,46 @@
+# The rewrite test's 4 short continued-pretraining runs (D83 point 4, feeds Q20). One base
+# model, trained 4 times; only the form of the Phoenix dev report text changes. Picked by
+# closed-book recall on Phoenix dev items (slim.eval.rewrite_score) and by the rewrites'
+# number-match share (slim.eval.rewrite_metrics); dev faithfulness is logged, never used to pick.
+#
+# TODO(cpt): the trainer is src/slim/train/cpt.py (another agent is writing it). Hook: for each
+# run below, build the corpus from `corpus`, mix in `general` exactly as the main runs do (same
+# fixed-seed draw for all 4 arms), train for `report_tokens` report-side tokens, and after each
+# checkpoint in `checkpoints` call slim.eval.rewrite_score.generate(checkpoint, items, arm) and
+# append the records to data/processed/rewrite/runs/<run-id>/generations.jsonl, then
+#   uv run python -m slim.eval.rewrite_score score <that file> --wandb
+# Log config, commit SHA, seed and GPU-hours to W&B project makor-rewrite (one run per arm).
+
+base_model: Qwen/Qwen3.5-4B-Base
+seed: 0                     # one seed per arm in the test; the main runs use 3 (D83)
+writer: opus                # which writer's corpus (configs/rewrite/run.yaml writers); Q20
+
+# Token-matched: every arm trains on the same number of report-side tokens. The raw arm
+# repeats the source pages; each rewrite arm passes over its token-matched corpus
+# (rewrite_metrics --match) as many times as it takes to reach the same count.
+report_tokens: 16_000_000   # ~8 passes over the ~2.0M-token Phoenix dev source pages
+general:
+  share: 0.22               # D83 mix: Hebrew web, English web, Python, math, same draw per arm
+  same_as: main_cpt         # reuse the main-run general-text config once cpt.py defines it
+schedule: wsd               # warmup-stable-decay, as in the main runs (D83)
+checkpoints: [0.25, 0.5, 1.0]   # fractions of report_tokens; 0 = the base model, scored once
+
+runs:
+  raw:
+    corpus: served_pages    # slim.data.rewrite.served_pages: what read_page serves
+  entigraph:
+    corpus: data/processed/rewrite/corpus/{writer}/entigraph.jsonl
+  active_reading:
+    corpus: data/processed/rewrite/corpus/{writer}/active_reading.jsonl
+  paraphrase_qa:
+    corpus: data/processed/rewrite/corpus/{writer}/paraphrase_qa.jsonl
+
+score:
+  items: data/processed/rewrite/recall_items.jsonl   # rewrite_score items
+  table_items: {target: 400, per_page: 4, seed: 0}    # code-generated from the dev tables
+  baseline: raw
+  bootstrap: {n_boot: 10000, seed: 0}                 # paired, clustered by report:page
+  pick:                     # PROPOSED, not decided: fix before any run, apply at the final checkpoint
+    primary: closed-book recall on cell + table items, rewrite arm minus raw (paired CI)
+    gate: number_match >= 0.95 and drop_rate <= 0.20 (rewrite_metrics)
+    tie: higher coverage, then lower cost per page

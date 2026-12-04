@@ -1,0 +1,16 @@
+{
+  "id": "liranmazor/slim-cpt-poc-activereading",
+  "title": "slim-cpt-poc-activereading",
+  "code_file": "slim-cpt-poc-activereading.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": ["liranmazor/slim-cpt-poc-items"],
+  "kernel_sources": [],
+  "competition_sources": [],
+  "model_sources": [],
+  "machine_shape": "NvidiaTeslaT4"
+}

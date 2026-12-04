@@ -1,0 +1,27 @@
+# CPU smoke config for tests/test_cpt.py: a tiny random Qwen3.5 on toy JSONL runs the whole
+# path (tokenize, stream, train, a decay branch at dose 1, reload, main decay, export). The
+# test writes the JSONL files and fills in the paths. Not for a GPU run.
+arm: smoke
+model: tiny-random   # the test builds it
+passes: 4
+sources:
+  reports: {kind: report, path: reports.jsonl}
+  hebrew_web: {share: 0.15, path: hebrew_web.jsonl}
+  english_web: {share: 0.05, path: english_web.jsonl}
+
+seq_len: 16
+micro_batch: 1
+grad_accum: 2
+optim: adamw
+grad_checkpointing: true
+loss_chunk: 8           # several chunks per block, so chunking is exercised
+lr: 1.0e-3
+betas: [0.9, 0.95]
+weight_decay: 0.0
+grad_clip: 1.0
+warmup_steps: 2
+decay_frac: 0.25
+decay_type: 1-sqrt
+doses: [1, 2]
+branch_seeds: [0]
+save_every_steps: 5
