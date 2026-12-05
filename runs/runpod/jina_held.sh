@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Jina reranker v3.5 on the 504 held-out questions (2026-12-04; slim.eval.jina_held), as the D77
-# dev / sealed runs. One throwaway L40S-class pod named slim-p2-jina-held, terminated on exit.
+# dev / sealed runs. One throwaway L40S-class pod named makor-p2-jina-held, terminated on exit.
 # Jobs in order: check (10 dev questions vs the dev run's cached scores), 20, 50; each job's
 # output is copied back as soon as it ends, to data/processed/jina_held/out/ (+ job.json: GPU,
 # $/hr, hours, commit).
@@ -20,7 +20,7 @@ SHA=$(git rev-parse HEAD)
 DIRTY=$(git diff --quiet HEAD -- src runs && echo false || echo true)
 mkdir -p "$OUT"
 
-pod_up slim-p2-jina-held "$GPUS" "${CLOUD:-COMMUNITY}" 1 60 "${MAX_H:-2.6}"
+pod_up makor-p2-jina-held "$GPUS" "${CLOUD:-COMMUNITY}" 1 60 "${MAX_H:-2.6}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr machine { gpuDisplayName } } }' \
   "{\"i\": {\"podId\": \"$POD\"}}")
 GPU=$(echo "$RATE" | json "d['pod']['machine']['gpuDisplayName']" | tr -d '\r')
@@ -53,7 +53,7 @@ assert c['same_order'] >= 8 and c['max_abs_diff'] < 0.05, 'pod does not reproduc
 done
 HOURS=$(python -c "print(round(($(date +%s) - $T0) / 3600, 3))")
 python -c "import json; json.dump({'jobs': '$JOBS', 'commit': '$SHA', 'dirty': $( [ "$DIRTY" = true ] && echo True || echo False ),
-  'pod': 'slim-p2-jina-held', 'gpu_type': '$GPU', 'usd_per_hr': $RATE, 'gpu_hours': $HOURS,
+  'pod': 'makor-p2-jina-held', 'gpu_type': '$GPU', 'usd_per_hr': $RATE, 'gpu_hours': $HOURS,
   'usd': round($RATE * $HOURS, 2), 'exit_code': $RC}, open('$OUT/job.json', 'w'), indent=1)"
 cat "$OUT/job.json"
 exit "$RC"

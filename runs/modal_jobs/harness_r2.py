@@ -73,7 +73,8 @@ def _run(adapter, variants, tag, smoke=0, model="qwen", k=1, segment="single", s
                split=split)  # fmt: skip
 
 
-FN = dict(image=image, gpu="L40S", timeout=12 * 3600,
+GPU = os.environ.get("MAKOR_GPU", "L40S")  # H200 for hebatron (64 GB of weights)
+FN = dict(image=image, gpu=GPU, timeout=12 * 3600,
           volumes={"/root/.cache/huggingface": hf_cache, "/runs": runs_vol})  # fmt: skip
 
 

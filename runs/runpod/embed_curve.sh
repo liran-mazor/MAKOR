@@ -13,7 +13,7 @@ NGPU=${NGPU:-3}
 PROC=data/processed
 OUT=$PROC/search_test/embed_out
 
-pod_up slim-embed-curve "$GPUS" "${CLOUD:-SECURE}" "$NGPU" 80 "${MAX_H:-5}"
+pod_up makor-embed-curve "$GPUS" "${CLOUD:-SECURE}" "$NGPU" 80 "${MAX_H:-5}"
 echo "shipping code and data"
 "${SSH[@]}" "mkdir -p /app/in /app/corpus/search /app/corpus/train"
 tar czf - -C runs/kaggle/embed-train slim-embed-train.py | "${SSH[@]}" "tar xzf - --no-same-owner -C /app"

@@ -31,7 +31,7 @@ for f in $FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
 OUT=data/processed/cpt/runs
 mkdir -p "$OUT"
 
-pod_up "slim-cpt-$ARM-s$SEED" "$GPUS" "${CLOUD:-SECURE}" 1 300 "${MAX_H:-14}"
+pod_up "makor-cpt-$ARM-s$SEED" "$GPUS" "${CLOUD:-SECURE}" 1 300 "${MAX_H:-14}"
 echo "shipping code, config and data ($FILES)"
 tar czf - src/slim/__init__.py src/slim/train $FILES |
   "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"

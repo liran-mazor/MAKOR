@@ -48,7 +48,7 @@ trap cleanup EXIT
 
 DEADLINE=$(python -c "import datetime as d; print((d.datetime.now(d.timezone.utc)
   + d.timedelta(hours=$MAX_H)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
-VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'slim-score-grid',
+VARS=$(python -c "import json,sys; print(json.dumps({'i': {'name': 'makor-score-grid',
   'imageName': '$IMAGE', 'gpuTypeIdList': '$GPUS'.split(','), 'gpuCount': 1,
   'cloudType': '$CLOUD', 'containerDiskInGb': 60, 'volumeInGb': 0, 'ports': '22/tcp',
   'startSsh': True, 'supportPublicIp': True, 'terminateAfter': '$DEADLINE',

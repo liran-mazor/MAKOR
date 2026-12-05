@@ -11,7 +11,7 @@ WRITERS=${WRITERS:-qwen9 qwen27}
 B=data/processed/rewrite/bakeoff
 test -f $B/pages.json || { echo "run: python runs/runpod/rewrite_bakeoff.py sample"; exit 1; }
 
-pod_up slim-rewrite-bakeoff "$GPUS" "${CLOUD:-COMMUNITY}" 1 200 "${MAX_H:-2.5}"
+pod_up makor-rewrite-bakeoff "$GPUS" "${CLOUD:-COMMUNITY}" 1 200 "${MAX_H:-2.5}"
 echo "shipping code and pages"
 "${SSH[@]}" "mkdir -p /app/$B"
 tar czf - src/slim/__init__.py src/slim/data/__init__.py src/slim/data/rewrite.py \

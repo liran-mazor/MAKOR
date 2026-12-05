@@ -25,7 +25,7 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 
 - **[locked]** The same agent harness for every model: the same tools, the same context and the same turn cap. Only the model changes.
 - **[locked, D38, D53]** The frontier model is a reference, not a competitor: the same frozen harness, medium reasoning, one sample per question, Flex tier. It runs on the 60-question dev slice, one logged prompt check on **dev**, the test set once and the faithfulness set once. No prompt tuning race.
-- **[locked, D49]** Tools: `search_report` (per-filing hybrid search with context lines, top 50 reranked by Qwen3-Reranker-4B; a fine-tuned 0.6B missed D50's bar, 0.69 vs 0.76) + `read_page` + a sandboxed `python` tool + an `answer` tool for the fixed final form, with pre-answer checks and a turn counter (D51, harness v0, cap 12 turns until tuned). The same search for every model, the frontier model included.
+- **[locked, D49]** Tools: `search_report` (per-filing hybrid search with context lines, reranked by the trained 0.6B reranker, MAKOR-Rerank (D70, adapter `06b-s0`, reading the trained embedder's top 20, D67); it replaced the D52 4B adapter for every stage on 2026-11-25) + `read_page` + a sandboxed `python` tool + an `answer` tool for the fixed final form, with pre-answer checks and a turn counter (D51, harness v0, cap 12 turns until tuned). The same search for every model, the frontier model included.
 - **[proposed, phase 3]** Framework: Inspect AI (it handles multi-turn tool loops natively).
 - **[proposed, phase 3]** An optional no-tools row for both models, to show what the tools contribute.
 

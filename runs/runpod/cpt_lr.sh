@@ -40,7 +40,7 @@ for f in $FILES $HFILES; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
 mkdir -p "$OUT"
 { echo "# $SHA"; git status --porcelain -- $CODE; git diff HEAD -- $CODE; } > "$OUT/code-lr$LRG.diff"
 
-pod_up "slim-cpt-lr-$LRG" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-3.25}"
+pod_up "makor-cpt-lr-$LRG" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-3.25}"
 echo "shipping code and data"
 # shellcheck disable=SC2086  # file lists
 tar czf - src/slim $FILES $HFILES | "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exploratory paper-2 baselines added after the sealed look (2026-12-04; slim.eval.runpod_extra).
-# One throwaway pod per part, named slim-p2-extra-<part>, terminated on exit:
+# One throwaway pod per part, named makor-p2-extra-<part>, terminated on exit:
 #   a  H100 80GB: Qwen3-Reranker-0.6B setup check, Qwen3-Reranker-8B, harrier-oss-v1-27b
 #   b  L40S:      the Hebrew Semantic Retrieval 1st-place pipeline
 # Outputs come back to data/processed/extra_runpod/out_<part>/ (with job.json: GPU, $/hr, hours).
@@ -30,7 +30,7 @@ cp data/processed/sealed_run/dev/corpus.jsonl "$STAGE"/dev_corpus.jsonl
 cp data/processed/test/sealed_run/corpus.jsonl "$STAGE"/sealed_corpus.jsonl
 cp data/processed/test/sealed_run/questions.jsonl "$STAGE"/sealed_questions.jsonl
 
-pod_up "slim-p2-extra-$PART" "$GPUS" "${CLOUD:-COMMUNITY}" 1 "$DISK" "${MAX_H:-6}"
+pod_up "makor-p2-extra-$PART" "$GPUS" "${CLOUD:-COMMUNITY}" 1 "$DISK" "${MAX_H:-6}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr machine { gpuDisplayName } } }' \
   "{\"i\": {\"podId\": \"$POD\"}}")
 GPU=$(echo "$RATE" | json "d['pod']['machine']['gpuDisplayName']" | tr -d '\r')

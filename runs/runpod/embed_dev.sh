@@ -16,7 +16,7 @@ import json; from slim.eval.embed_compare import dev_questions
 json.dump([{'question': q['question'], 'filing': q['filing']} for q in dev_questions()],
           open('$IN/dev_qs.json', 'w', encoding='utf-8'), ensure_ascii=False)"
 
-pod_up slim-embed-dev "$GPUS" "${CLOUD:-SECURE}" 1 60 "${MAX_H:-2}"
+pod_up makor-embed-dev "$GPUS" "${CLOUD:-SECURE}" 1 60 "${MAX_H:-2}"
 echo "shipping code and dev data"
 tar czf - runs/kaggle/embed/slim-embed.py runs/runpod/bgem3_multivec.py "$IN" \
   data/processed/train_search/kaggle/corpus.jsonl data/processed/train_search/kaggle/questions.jsonl |

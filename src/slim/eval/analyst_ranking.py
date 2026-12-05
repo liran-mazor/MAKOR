@@ -982,9 +982,390 @@ def b3_wandb() -> None:
     print(f"W&B run {rid}")
 
 
+# ---- D88 check B4 (pre-declared in docs/notes/human_checks_plan.md, section B4) ----
+# The 16 B2 systems on set P (228 questions written by the training pipeline on the 38 dev
+# reports, slim.data.pipeline_dev), compared with A (232 dev analyst) and D (115 dev AI-written),
+# whose B2 rankings are reused. Same dev page text and cached B2 / sealed-run page vectors; only
+# P's queries are new. The open-embedder call also re-encodes every 25th B2 question as a check.
+#     uv run python -m slim.eval.analyst_ranking b4_prep
+#     uv run --extra aws python -m slim.eval.analyst_ranking b4_api
+#     modal run --detach runs/modal_jobs/analyst_rank.py --step embed --work work_b4
+#     uv run python -m slim.eval.analyst_ranking b4_cands
+#     modal run --detach runs/modal_jobs/analyst_rank.py --step rerank --work work_b4
+#     uv run python -m slim.eval.analyst_ranking b4_report
+#     uv run --extra track python -m slim.eval.analyst_ranking b4_wandb
+PQFILE = PROC / "pipeline_dev" / "dev_pipeline.jsonl"
+PSHA = "a754f448d10b35cb61ca036d4ee1b891406e5411190c716791267af73ffd18b1"
+WP = A / "work_b4"
+B4_CHECK_EVERY = 25
+TRAINED = (PAIRS["primary"][0], PAIRS["stack_vs_hybrid"][0])
+
+
+def _p_qs() -> list[dict]:
+    got = sha(PQFILE)
+    if got != PSHA:
+        sys.exit(f"set P SHA-256 {got} != frozen {PSHA}; stopping")
+    qs = [json.loads(x) for x in PQFILE.open(encoding="utf-8")]
+    return [q | {"gold": set(q["positives"])} for q in qs]
+
+
+def b4_prep() -> None:
+    p = _p_qs()
+    dan, dai = _dev_sets()
+    known = {r["page_id"] for r in _dev_corpus()}
+    assert all(q["gold"] <= known for q in p), "a gold page is not in the dev corpus"
+    assert {q["filing"] for q in p} == {q["filing"] for q in dan}, "P must cover the 38 reports"
+    WP.mkdir(exist_ok=True)
+    chk = (dan + dai)[::B4_CHECK_EVERY]
+    texts = [q["question"] for q in p] + [q["question"] for q in chk]
+    (WP / "embed_in.json").write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    cfg = {
+        "check": "D88 B4", "date": "2026-12-05", "plan": "docs/notes/human_checks_plan.md B4",
+        "commit": commit.strip(), "seed": 0, "bootstrap": 10000,
+        "p_sha256": PSHA, "dev_analyst_sha256": DSHA, "corpus_sha256": sha(DEVRUN / "corpus.jsonl"),
+        "sets": {"P": f"{len(p)} training-pipeline questions (slim.data.pipeline_dev)",
+                 "A": f"{len(dan)} dev analyst", "D": f"{len(dai)} dev AI-written"},
+        "metric": "hit@10: any gold page in the top 10 (3-seed systems averaged per question)",
+        "primary": "(MAKOR-Embed - BGE-M3 dense) gap on P minus the same gap on A; 95% CI by a "
+                   "report-clustered paired bootstrap over the 38 dev reports (resample reports, "
+                   "then each set's questions within them), 10K, seed 0; 'pipeline bias "
+                   "confirmed' iff the CI's lower bound is above 0",
+        "secondary": ["(a) the same for MAKOR stack - untrained hybrid and MAKOR-Embed - "
+                      "untrained hybrid", "(b) the primary gap on P minus on D",
+                      "(c) Kendall tau-b, 16-system order on P vs A, with and without the two "
+                      "trained systems (descriptive)"],
+        "systems": {k: {"kind": v[0], "source": v[1]} for k, v in SYSTEMS.items()},
+        "a_d_rankings": "reused from analyst_qs/work_b2 (B2)",
+        "page_vectors": "reused: sealed_run/dev/vectors (Cohere, OpenAI), analyst_qs/work_b2/vec "
+                        "(open embedders, Titan); P query vectors cast to fp16 as B2's were",
+        "query_check": f"every {B4_CHECK_EVERY}th B2 dev question re-encoded with the P call",
+        "reranker_list": "MAKOR-Embed run b seed 13 + BM25 (RRF, c 60), top 20 (D65 ft-b@20)",
+    }  # fmt: skip
+    (WP / "config.json").write_text(json.dumps(cfg, indent=1, ensure_ascii=False), "utf-8")
+    print(f"P: {len(p)} questions, hash ok; {len(texts)} texts to encode; config written")
+
+
+def b4_api() -> None:
+    from slim.eval import industry, titan_embed
+    from slim.eval.track import load_env
+
+    load_env()
+    texts = [q["question"] for q in _p_qs()]
+    path = WP / "api_q.json"
+    out = json.loads(path.read_text()) if path.exists() else {}
+    for name, fn in (("embed-v5.0-pro", industry._cohere),
+                     ("text-embedding-3-large", industry._openai),
+                     ("titan-v2", lambda _n, t, _q: titan_embed.embed(t).tolist())):  # fmt: skip
+        if name not in out:
+            out[name] = fn(name, texts, True)
+            print(name, len(out[name]), flush=True)
+            path.write_text(json.dumps(out))
+
+
+def _b4_qvecs(n: int) -> dict[str, np.ndarray]:
+    raw = json.loads((WP / "api_q.json").read_text())
+    raw |= {k: v for k, v in json.loads((WP / "embed_out.json").read_text()).items() if k[0] != "_"}
+    out = {}
+    for k, v in raw.items():
+        Q = np.asarray(v, dtype=np.float32)[:n]
+        Q /= np.linalg.norm(Q, axis=1, keepdims=True)
+        out[k] = Q if k in API_PAGES or k == "titan-v2" else Q.astype(np.float16).astype(np.float32)
+    return out
+
+
+def b4_query_check() -> dict:
+    """Cosine between the re-encoded B2 check questions and B2's cached query vectors."""
+    dan, dai = _dev_sets()
+    n = len(_p_qs())
+    idx = list(range(0, len(dan + dai), B4_CHECK_EVERY))
+    new = json.loads((WP / "embed_out.json").read_text())
+    res = {}
+    for name in OPEN_EMB:
+        Q = np.asarray(new[name], dtype=np.float32)[n:]
+        C = np.load(WD / "vec" / name / "q.npy").astype(np.float32)[idx]
+        C /= np.linalg.norm(C, axis=1, keepdims=True)
+        cos = (Q / np.linalg.norm(Q, axis=1, keepdims=True) * C).sum(1)
+        res[name] = {"min_cos": round(float(cos.min()), 5), "n": len(idx)}
+    return res
+
+
+def b4_cands() -> None:
+    import os
+
+    from slim.eval.industry import _post
+    from slim.eval.track import load_env
+
+    qs = _p_qs()
+    Qn = _b4_qvecs(len(qs))
+    ids = json.loads((WD / "page_ids.json").read_text())
+    corpus = _dev_corpus()
+    assert [r["page_id"] for r in corpus] == ids
+    pages: dict[str, list] = {}
+    for r in corpus:
+        pages.setdefault(r["filing"], []).append((r["page_id"], r["text"]))
+    bm25 = bm25_rank(pages, qs, 100)
+    lists = {"bm25": bm25}
+    for name in OPEN_EMB + list(API_PAGES) + ["titan-v2"]:
+        d = DEVRUN / "vectors" / API_PAGES[name] if name in API_PAGES else WD / "vec" / name
+        if name in API_PAGES:
+            assert json.loads((d / "ids.json").read_text()) == ids
+        lists[name] = dense(ids, np.load(d / "pages.npy").astype(np.float32), Qn[name], qs)
+    lists["hybrid:bge-m3"] = rrf(bm25, lists["bge-m3"], k=100)
+    lists["ft-b@20"] = {q: v[:20] for q, v in rrf(bm25, lists["ft-b"], k=100).items()}
+    (WP / "first_stage.json").write_text(json.dumps(lists))
+    items = [{"qid": q["id"], "question": q["question"], "cands": lists["ft-b@20"][q["id"]]}
+             for q in qs]  # fmt: skip
+    text = {r["page_id"]: r["text"] for r in corpus}
+    need = {p for it in items for p in it["cands"]}
+    (WP / "rerank_in.json").write_text(
+        json.dumps({"items": items, "text": {p: text[p] for p in need}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    load_env()
+    key = {"Authorization": f"Bearer {os.environ['COHERE_API_PROD_KEY']}"}
+    path = WP / "cohere_rerank.json"
+    done = json.loads(path.read_text()) if path.exists() else {"scores": {}, "search_units": 0,
+                                                                "input_tokens": 0}  # fmt: skip
+    for i, it in enumerate(items):
+        if it["qid"] in done["scores"]:
+            continue
+        body = {"model": "rerank-v5.0-pro", "query": it["question"],
+                "documents": [text[p] for p in it["cands"]], "top_n": len(it["cands"])}  # fmt: skip
+        res = _post("https://api.cohere.com/v2/rerank", body, key)
+        bu = res.get("meta", {}).get("billed_units", {})
+        done["search_units"] += bu.get("search_units", 0)
+        done["input_tokens"] += bu.get("input_tokens", 0)
+        done["scores"][it["qid"]] = [[it["cands"][r["index"]], r["relevance_score"]]
+                                     for r in res["results"]]  # fmt: skip
+        if i % 50 == 0:
+            path.write_text(json.dumps(done))
+    path.write_text(json.dumps(done))
+    print(f"{len(items)} rerank items, {len(need)} pages; Cohere billed {done['search_units']} "
+          f"search units, {done['input_tokens']} input tokens")  # fmt: skip
+
+
+def _p_rankings(qs: list[dict]) -> dict[str, list[dict]]:
+    lists = json.loads((WP / "first_stage.json").read_text())
+    rr = json.loads((WP / "rerank_out.json").read_text())
+    rr["rerank-v5.0-pro"] = json.loads((WP / "cohere_rerank.json").read_text())["scores"]
+    base = {q["id"]: lists["ft-b@20"][q["id"]] for q in qs}
+    out = {}
+    for sysname, (kind, src, _, _) in SYSTEMS.items():
+        if kind == "bm25":
+            out[sysname] = [lists["bm25"]]
+        elif kind == "dense":
+            out[sysname] = [lists[src]]
+        elif kind == "hybrid":
+            out[sysname] = [lists[f"hybrid:{src}"]]
+        elif kind == "dense3":
+            out[sysname] = [lists[r] for r in ("ft-b", "ft-b.14", "ft-b.15")]
+        elif kind == "rr3":
+            out[sysname] = [_reranked(rr[f"06b-s{s}"], base) for s in (0, 1, 2)]
+        else:
+            out[sysname] = [_reranked(rr[src], base)]
+    return out
+
+
+def _tau_boot(Ha, Hb, ra, rb, keep: list[int]) -> dict:
+    from scipy.stats import kendalltau
+
+    reps = sorted(set(ra))
+    ga = [np.flatnonzero(ra == f) for f in reps]
+    gb = [np.flatnonzero(rb == f) for f in reps]
+    tau = float(kendalltau(Ha[keep].mean(1), Hb[keep].mean(1)).statistic)
+    taus = np.array([kendalltau(Ha[keep][:, ia].mean(1), Hb[keep][:, ib].mean(1)).statistic
+                     for ia, ib in _boot(ga, gb, 10000, 0)])  # fmt: skip
+    lo, hi = np.nanpercentile(taus, [2.5, 97.5])
+    return {"tau_b": round(tau, 4), "ci95_clustered": [round(lo, 4), round(hi, 4)],
+            "systems": len(keep), "nan_resamples": int(np.isnan(taus).sum())}  # fmt: skip
+
+
+def b4_report() -> None:
+    names = list(SYSTEMS)
+    p = _p_qs()
+    dan, dai = _dev_sets()
+    dev = _dev_rankings(dan + dai)  # B2's cached rankings
+    dev_an = {n: [{q["id"]: r[q["id"]] for q in dan} for r in v] for n, v in dev.items()}
+    dev_ai = {n: [{q["id"]: r[q["id"]] for q in dai} for r in v] for n, v in dev.items()}
+    Hp = _hitmat(_p_rankings(p), p, names)
+    Ha = _hitmat(dev_an, dan, names)
+    Hd = _hitmat(dev_ai, dai, names)
+    b2 = json.loads((A / "b2_result.json").read_text(encoding="utf-8"))["rows"]
+    rep = {n: (round(float(Ha[i].mean()), 4), b2[n]["dev_analyst_hit@10"])
+           for i, n in enumerate(names)}  # fmt: skip
+    bad = {n: v for n, v in rep.items() if v[0] != v[1]}
+    assert not bad, f"B2 dev analyst hit@10 does not reproduce: {bad}"
+    rp, ra, rd = (np.array([q["filing"] for q in s]) for s in (p, dan, dai))
+    vs_a = _gap_test(Ha, Hp, ra, rp, names, PAIRS)  # 'ai' = P, 'analyst' = A
+    vs_d = _gap_test(Hd, Hp, rd, rp, names, {"primary": PAIRS["primary"]})  # 'analyst' = D
+    pr = vs_a["primary"]
+    lo = pr["ai_minus_analyst_ci95"][0]
+    no_trained = [i for i, n in enumerate(names) if n not in TRAINED]
+    rows = {n: {"P_hit@10": round(float(Hp[i].mean()), 4),
+                "A_hit@10": round(float(Ha[i].mean()), 4),
+                "D_hit@10": round(float(Hd[i].mean()), 4)}
+            for i, n in enumerate(names)}  # fmt: skip
+    cohere = json.loads((WP / "cohere_rerank.json").read_text())
+    res = {
+        "primary": pr | {"verdict": "pipeline bias confirmed" if lo > 0 else
+                         "CI includes 0 or is below: drop 'the bias follows the pipeline'"},
+        "secondary_a": {k: v for k, v in vs_a.items() if k != "primary"},
+        "secondary_b_P_vs_D": vs_d["primary"],
+        "secondary_c_tau": {"all_16": _tau_boot(Hp, Ha, rp, ra, list(range(len(names)))),
+                            "without_trained": _tau_boot(Hp, Ha, rp, ra, no_trained)},
+        "note_keys": "in primary / secondary entries 'ai_*' = P, 'analyst_*' = A (or D in b)",
+        "top_P": names[int(Hp.mean(1).argmax())], "top_A": names[int(Ha.mean(1).argmax())],
+        "questions": {"P": len(p), "A": len(dan), "D": len(dai)},
+        "rows": rows, "query_check": b4_query_check(),
+        "cohere_rerank": {k: cohere[k] for k in ("search_units", "input_tokens")},
+        "config": json.loads((WP / "config.json").read_text(encoding="utf-8")),
+    }  # fmt: skip
+    (A / "b4_result.json").write_text(json.dumps(res, indent=1, ensure_ascii=False), "utf-8")
+    print(json.dumps({k: v for k, v in res.items() if k not in ("rows", "config")}, indent=1,
+                     ensure_ascii=False))  # fmt: skip
+    for n in sorted(names, key=lambda n: -rows[n]["P_hit@10"]):
+        r = rows[n]
+        print(f"{n[:60]:60} P {r['P_hit@10']:.3f}  A {r['A_hit@10']:.3f}  D {r['D_hit@10']:.3f}")
+
+
+def b4_wandb() -> None:
+    import wandb as wb
+    from slim.eval.track import ENTITY, load_env, run_id
+
+    load_env()
+    res = json.loads((A / "b4_result.json").read_text(encoding="utf-8"))
+    cfg = res["config"] | {"costs_usd": json.loads((WP / "costs.json").read_text())}
+    rid = run_id("pipeline_b4", PSHA, DSHA, cfg["commit"])
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid, name="pipeline-questions/check-B4",
+                  group="human-checks", tags=["b4", "dev", "pre-declared"], resume="allow",
+                  config=cfg)  # fmt: skip
+    t = wb.Table(columns=["system", "P hit@10", "A hit@10", "D hit@10"])
+    for n, r in res["rows"].items():
+        t.add_data(n, r["P_hit@10"], r["A_hit@10"], r["D_hit@10"])
+    run.log({"systems": t})
+    flat = {}
+    for k, v in [("primary", res["primary"]), ("P_vs_D", res["secondary_b_P_vs_D"])] + list(
+        res["secondary_a"].items()
+    ):
+        flat |= {f"{k}/P_gap": v["ai_gap"], f"{k}/ref_gap": v["analyst_gap"],
+                 f"{k}/delta": v["ai_minus_analyst"], f"{k}/lo": v["ai_minus_analyst_ci95"][0],
+                 f"{k}/hi": v["ai_minus_analyst_ci95"][1]}  # fmt: skip
+    for k, v in res["secondary_c_tau"].items():
+        flat |= {f"tau/{k}": v["tau_b"], f"tau/{k}/lo": v["ci95_clustered"][0],
+                 f"tau/{k}/hi": v["ci95_clustered"][1]}  # fmt: skip
+    flat |= {f"sys/{n}/P_hit@10": r["P_hit@10"] for n, r in res["rows"].items()}
+    flat |= {f"cost/{k}": v for k, v in cfg["costs_usd"].items()}
+    run.summary.update(flat)
+    run.finish()
+    print(f"W&B run {rid}")
+
+
+# Post hoc (2026-12-05, after B4, Liran's call): is B4's P - A gap difference explained by word
+# overlap? Overlap = share of a question's words (BM25 tokens) found on its best gold page.
+# Questions are put in overlap fifths (P and A pooled), and A is reweighted to P's mix of fifths;
+# if the adjusted difference shrinks toward 0, the B4 gap follows rewording, not style.
+OV_BINS = 5
+
+
+def _overlap(qs: list[dict], text: dict[str, str]) -> np.ndarray:
+    from slim.eval.search_test import tokens
+
+    out = []
+    for q in qs:
+        qt = set(tokens(q["question"]))
+        out.append(max(len(qt & set(tokens(text[g]))) / max(len(qt), 1) for g in q["gold"]))
+    return np.array(out)
+
+
+def _adj_delta(dp, da, bp, ba, wp=None) -> float:
+    """Gap difference with A reweighted to P's bin mix: sum_b w_b (mean dp_b - mean da_b)."""
+    tot = 0.0
+    for b in range(OV_BINS):
+        mp, ma = bp == b, ba == b
+        if not mp.any():
+            continue
+        if not ma.any():
+            return np.nan
+        tot += mp.mean() * (dp[mp].mean() - da[ma].mean())
+    return tot
+
+
+def b4_overlap() -> None:
+    names = list(SYSTEMS)
+    p = _p_qs()
+    dan, _ = _dev_sets()
+    dev = _dev_rankings(dan + _dev_sets()[1])
+    dev_an = {n: [{q["id"]: r[q["id"]] for q in dan} for r in v] for n, v in dev.items()}
+    Hp = _hitmat(_p_rankings(p), p, names)
+    Ha = _hitmat(dev_an, dan, names)
+    text = {r["page_id"]: r["text"] for r in _dev_corpus()}
+    op, oa = _overlap(p, text), _overlap(dan, text)
+    edges = np.quantile(np.concatenate([op, oa]), np.linspace(0, 1, OV_BINS + 1)[1:-1])
+    bp, ba = np.digitize(op, edges), np.digitize(oa, edges)
+    rp, ra = (np.array([q["filing"] for q in s]) for s in (p, dan))
+    reps = sorted(set(ra))
+    gp = [np.flatnonzero(rp == f) for f in reps]
+    ga = [np.flatnonzero(ra == f) for f in reps]
+    bm = names.index("BM25")
+    res = {"note": "post hoc; descriptive; A reweighted to P's overlap-fifth mix",
+           "overlap_mean": {"P": round(float(op.mean()), 4), "A": round(float(oa.mean()), 4)},
+           "bin_edges": [round(float(e), 4) for e in edges],
+           "bin_counts": {"P": np.bincount(bp, minlength=OV_BINS).tolist(),
+                          "A": np.bincount(ba, minlength=OV_BINS).tolist()},
+           "bm25_hit_by_bin": {s: [round(float(H[bm][b == k].mean()), 3) if (b == k).any()
+                                   else None for k in range(OV_BINS)]
+                               for s, H, b in (("P", Hp, bp), ("A", Ha, ba))},
+           "pairs": {}}  # fmt: skip
+    for k, (t, u) in PAIRS.items():
+        i, j = names.index(t), names.index(u)
+        dp, da = Hp[i] - Hp[j], Ha[i] - Ha[j]
+        raw, adj = float(dp.mean() - da.mean()), _adj_delta(dp, da, bp, ba)
+        B = []
+        for ia, ip in _boot(ga, gp, 10000, 0):
+            B.append((dp[ip].mean() - da[ia].mean(), _adj_delta(dp[ip], da[ia], bp[ip], ba[ia])))
+        B = np.array(B)
+        lo, hi = np.nanpercentile(B, [2.5, 97.5], axis=0)
+        res["pairs"][k] = {
+            "raw_delta": round(raw, 4), "raw_ci95": [round(lo[0], 4), round(hi[0], 4)],
+            "overlap_adjusted_delta": round(adj, 4),
+            "adjusted_ci95": [round(lo[1], 4), round(hi[1], 4)],
+            "nan_resamples": int(np.isnan(B[:, 1]).sum()),
+            "gap_by_bin": {s: [round(float(d[b == m].mean()), 3) if (b == m).any() else None
+                               for m in range(OV_BINS)]
+                           for s, d, b in (("P", dp, bp), ("A", da, ba))},
+        }  # fmt: skip
+    (A / "b4_overlap.json").write_text(json.dumps(res, indent=1), "utf-8")
+    print(json.dumps(res, indent=1))
+
+
+def b4_overlap_wandb() -> None:
+    import wandb as wb
+    from slim.eval.track import ENTITY, load_env, run_id
+
+    load_env()
+    res = json.loads((A / "b4_overlap.json").read_text(encoding="utf-8"))
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    rid = run_id("pipeline_b4_overlap", PSHA, DSHA, commit.strip())
+    cfg = {"commit": commit.strip(), "bins": OV_BINS, "seed": 0, "boot": 10000}
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid,
+                  name="pipeline-questions/B4-overlap", group="human-checks",
+                  tags=["b4", "dev", "post-hoc"], resume="allow", config=cfg)  # fmt: skip
+    flat = {"overlap/P": res["overlap_mean"]["P"], "overlap/A": res["overlap_mean"]["A"]}
+    for k, v in res["pairs"].items():
+        flat |= {f"{k}/raw": v["raw_delta"], f"{k}/adj": v["overlap_adjusted_delta"],
+                 f"{k}/adj_lo": v["adjusted_ci95"][0],
+                 f"{k}/adj_hi": v["adjusted_ci95"][1]}  # fmt: skip
+    run.summary.update(flat)
+    run.finish()
+    print(f"W&B run {rid}")
+
+
 if __name__ == "__main__":
     cmds = {"prep": prep, "api": api, "cands": cands, "report": report, "wandb": wandb,
+            "b4_overlap": b4_overlap, "b4_overlap_wandb": b4_overlap_wandb,
             "b2_prep": b2_prep, "b2_api": b2_api, "b2_cands": b2_cands,
             "b2_report": b2_report, "b2_wandb": b2_wandb, "b3_api": b3_api,
-            "b3_wandb": b3_wandb}  # fmt: skip
+            "b3_wandb": b3_wandb, "b4_prep": b4_prep, "b4_api": b4_api,
+            "b4_cands": b4_cands, "b4_report": b4_report, "b4_wandb": b4_wandb}  # fmt: skip
     cmds[sys.argv[1]]()

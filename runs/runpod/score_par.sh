@@ -15,7 +15,7 @@ ADAPTERS=()
 for a in "$@"; do p=${a#*=}; [ -n "$p" ] && ADAPTERS+=("$RUNS/$p/adapter"); done
 for d in "${ADAPTERS[@]}"; do [ -f "$d/adapter_config.json" ] || { echo "missing $d"; exit 1; }; done
 
-pod_up slim-score-par "$GPUS" "${CLOUD:-SECURE}" $# 60 "${MAX_H:-4}"
+pod_up makor-score-par "$GPUS" "${CLOUD:-SECURE}" $# 60 "${MAX_H:-4}"
 echo "shipping code, candidates and adapters"
 tar czf - runs/modal_jobs/train_4b.py runs/modal_jobs/eval_4b.py "$GRID/cands.jsonl" \
   "${ADAPTERS[@]}" | "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"

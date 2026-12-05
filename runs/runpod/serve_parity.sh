@@ -22,7 +22,7 @@ SHA=$(git rev-parse HEAD)
 DIRTY=$(git diff --quiet HEAD -- src runs configs pyproject.toml && echo false || echo true)
 mkdir -p "$OUT"
 
-pod_up slim-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 80 "${MAX_H:-5}"
+pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 80 "${MAX_H:-5}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, adapter, inputs and $(wc -l < "$PDFS") PDFs"

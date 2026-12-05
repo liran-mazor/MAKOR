@@ -20,7 +20,7 @@ OUT=$PROC/cpt/lr_sweep
 HFILES="data/dev_questions.csv data/dev_cross_company.csv $PROC/context_lines.jsonl $PROC/vision/md
   $PROC/pages $PROC/page_labels_ctx.csv tests/test_jail.py tests/test_sandbox.py"
 for f in $HFILES; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
-pod_up "slim-cpt-lr-harness" "${GPUS:-NVIDIA L40S}" "${CLOUD:-SECURE}" 1 120 "${MAX_H:-2}"
+pod_up "makor-cpt-lr-harness" "${GPUS:-NVIDIA L40S}" "${CLOUD:-SECURE}" 1 120 "${MAX_H:-2}"
 # shellcheck disable=SC2086  # file list
 tar czf - src/slim $HFILES | "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"
 grep -E '^HF_TOKEN=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app/.env"

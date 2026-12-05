@@ -12,7 +12,7 @@ OUT=data/processed/serve_parity/drift
 SHA=$(git rev-parse HEAD)
 mkdir -p "$OUT"
 
-pod_up slim-p3-drift "$GPUS" "${CLOUD:-COMMUNITY}" 1 60 "${MAX_H:-1}"
+pod_up makor-p3-drift "$GPUS" "${CLOUD:-COMMUNITY}" 1 60 "${MAX_H:-1}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 tar czf - pyproject.toml README.md src/slim runs/runpod/vision_drift.py "$ADAPTER" \

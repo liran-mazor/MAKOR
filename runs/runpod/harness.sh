@@ -8,14 +8,14 @@
 # Needs RUNPOD_API_KEY in .env and the adapter in data/processed/rerank_adapter/<adapter>/adapter
 #   (uvx modal volume get slim-rerank-runs <adapter>/adapter data/processed/rerank_adapter/<adapter>/)
 # Run: bash runs/runpod/harness.sh <variants> [--k 3 --segment all --smoke 2 --model gemma4-e4b ...]
-#   env: ADAPTER (default the D52 pick), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
+#   env: ADAPTER (default 06b-s0, the 0.6B of D70; 20261120-1412-2568b7b/frac1.0 = the old D52 4B), MAX_H (default 6), JAIL (1), CLOUD (SECURE),
 #   SEARCH (r3 = D67's trained embedder, reranker reads 20; r2 = BGE-M3, reranker reads 50;
 #   base = BGE-M3, reranker reads 20), ADAPTER=none for the untrained 0.6B reranker (D72)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 VARIANTS=$1
 shift
-ADAPTER=${ADAPTER:-20261120-1412-2568b7b/frac1.0}
+ADAPTER=${ADAPTER:-06b-s0}  # D70: the 0.6B for every stage
 MAX_H=${MAX_H:-6}
 JAIL=${JAIL:-1}
 CLOUD=${CLOUD:-SECURE}
@@ -42,7 +42,7 @@ SHA=$(git rev-parse --short HEAD)
 MODEL=qwen  # the --model argument, if any, names the run
 for ((i = 1; i < $#; i++)); do [ "${!i}" = --model ] && { j=$((i + 1)); MODEL=${!j}; }; done
 TAG="$(date +%Y%m%d-%H%M)-$SHA-$MODEL-runpod-${VARIANTS//,/+}"
-[ "$SEARCH" = r3 ] && [ "$ADAPTER" = 20261120-1412-2568b7b/frac1.0 ] || TAG="$TAG-$SEARCH-${ADAPTER////_}"  # D72 stacks
+[ "$SEARCH" = r3 ] && [ "$ADAPTER" = 06b-s0 ] || TAG="$TAG-$SEARCH-${ADAPTER////_}"  # D72 stacks
 TMP=$(mktemp -d)
 ssh-keygen -q -t ed25519 -N "" -f "$TMP/key"
 POD="" T0=""

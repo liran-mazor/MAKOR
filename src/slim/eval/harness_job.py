@@ -22,7 +22,13 @@ MODELS = {  # policy model -> its vLLM flags (D54)
     # for the budget from its gemma4 reasoning parser
     "gemma4-e4b": ["google/gemma-4-E4B-it", "--language-model-only", "--reasoning-parser",
                    "gemma4", "--tool-call-parser", "gemma4"],
+    # HEBATRON baseline (reviewer check, 2026-12-05): Nemotron-3-Nano 30B MoE, ~64 GB in BF16, so
+    # it needs an H200 (MAKOR_GPU=H200); its chat template uses the qwen3_coder tool format
+    "hebatron": ["HebArabNlpProject/Hebatron", "--reasoning-parser", "nemotron_v3",
+                 "--tool-call-parser", "qwen3_coder"],
 }  # fmt: skip
+HEBATRON = {"temperature": 0.7, "top_p": 0.9}  # model-card sampling (checked 2026-12-05)
+BIG_MEM = {"hebatron": (0.75, 0.15)}  # policy, reranker GPU share on a 141 GB H200
 # Gemma 4's model-card sampling, one set for every use (checked 2026-11-30). Thinking is off
 # unless the chat template is asked for it.
 GEMMA = {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
@@ -126,6 +132,8 @@ def job(
     from slim.eval.search_test import PROC, load_pages
 
     c = CFG | {"k": k}
+    if model in BIG_MEM:
+        c["gpu_mem"], c["rr_mem"] = BIG_MEM[model]
     api = search_setup == "api"  # D73: Gemini + Cohere over their APIs, no local reranker
     grep = search_setup == "grep"  # exploratory: plain text search in the harness, no models
     if grep:
@@ -229,6 +237,8 @@ def job(
             if model.startswith("gemma4"):
                 samp = GEMMA if sampling else {}
                 cap = cap | {"chat_template_kwargs": {"enable_thinking": mode == "think"}}
+            if model == "hebatron":
+                samp = HEBATRON if sampling else {}
             chat = h.openai_chat(url, "policy", max_tokens=c["max_tokens"], **samp, **cap)
             path, wl = out_dir / f"{var}-s{s}.jsonl", threading.Lock()
             f = path.open("w", encoding="utf-8")

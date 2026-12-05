@@ -11,7 +11,7 @@ GPUS=${GPUS:-NVIDIA A100-SXM4-80GB,NVIDIA RTX PRO 6000 Blackwell Server Edition,
 MODELS=${MODELS:-embed:harrier-0.6b embed:dicta-neodictabert-embed embed:qwen3-emb-8b embed:nemotron-3-embed-8b embed:harrier-27b rerank:bge-reranker-v2-m3 rerank:zerank-2 rerank:qwen3-reranker-8b}
 PROC=data/processed
 
-pod_up slim-industry "$GPUS" "${CLOUD:-SECURE}" 1 150 "${MAX_H:-6}"
+pod_up makor-industry "$GPUS" "${CLOUD:-SECURE}" 1 150 "${MAX_H:-6}"
 echo "shipping code and data"
 "${SSH[@]}" "mkdir -p /app/data /out"
 tar czf - -C runs/runpod industry_open.py -C ../modal_jobs train_4b.py |
