@@ -48,3 +48,7 @@ def test_rerank_prompt_ends_with_empty_think():
     t = tl.rerank_text("שאלה", "עמוד")
     assert t.startswith("<|im_start|>system") and t.endswith("</think>\n\n")
     assert "<Query>: שאלה\n<Document>: עמוד" in t
+
+
+def test_specialist_query_is_the_card_format():
+    assert tl.instruct_query("Task", "שאלה") == "Instruct: Task\nQuery:שאלה"

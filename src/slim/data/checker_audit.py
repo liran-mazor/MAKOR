@@ -20,7 +20,7 @@ from pathlib import Path
 
 from slim.data import rerank_train_data as rt
 
-AUDIT = rt.PROC / "writer_study" / "checker_audit"
+AUDIT = rt.PROC / "writer_study" / os.environ.get("AUDIT_DIR", "checker_audit")
 WRITERS = {
     "haiku": [rt.PROC / "rerank_r3" / d for d in ("random", "targeted")],
     "qwen35_27b": [
@@ -104,6 +104,21 @@ def sample() -> None:
     print(f"{len(rows)} items -> {AUDIT / 'items.jsonl'}")
 
 
+def sample_gepa(n: int = 100) -> None:
+    """D92 GEPA audit: n kept questions each from the seed and GEPA v1 prompts on the test batches
+    (`writer_gepa dump`), mixed so the grader cannot tell them apart."""
+    AUDIT.mkdir(parents=True, exist_ok=True)
+    rows, rng = [], random.Random(0)
+    for w in ("seed", "gepa_v1"):
+        pool = [json.loads(x) for x in (AUDIT / f"kept_{w}.jsonl").open(encoding="utf-8")]
+        rows += rng.sample(pool, min(n, len(pool)))
+        print(f"{w}: {len(pool)} kept, {min(n, len(pool))} sampled")
+    random.Random(1).shuffle(rows)
+    with (AUDIT / "items.jsonl").open("w", encoding="utf-8") as f:
+        for i, r in enumerate(rows):
+            f.write(json.dumps(r | {"id": f"a{i:03d}"}, ensure_ascii=False) + "\n")
+
+
 def _prompt(r: dict, text: dict[str, str]) -> str:
     pages = "\n\n".join(f"=== page {p} ===\n{text[p]}" for p in dict.fromkeys(r["pages"]))
     figs = "\n".join(f"- {v} (page {p})" for p, v in zip(r["pages"], r["values"], strict=False))
@@ -114,7 +129,7 @@ def _prompt(r: dict, text: dict[str, str]) -> str:
 def _client():
     import anthropic
 
-    return anthropic.Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+    return anthropic.Anthropic(api_key=os.environ[os.environ.get("AUDIT_KEY", "ANTHROPIC_API_KEY")])
 
 
 def submit() -> None:
@@ -160,7 +175,7 @@ def collect() -> None:
             f.write(json.dumps(rows[res.custom_id], ensure_ascii=False) + "\n")
     usd = (tin * USD_IN + tout * USD_OUT) / 1e6
     summary = {"batch": bid, "tokens_in": tin, "tokens_out": tout, "usd": round(usd, 2)}
-    for w in WRITERS:
+    for w in dict.fromkeys(r["writer"] for r in rows.values()):
         for s in N:
             gs = [r["grade"] for r in rows.values()
                   if r["writer"] == w and r["status"] == s and r.get("grade")]  # fmt: skip
@@ -173,4 +188,5 @@ def collect() -> None:
 
 
 if __name__ == "__main__":
-    {"sample": sample, "submit": submit, "collect": collect}[sys.argv[1]]()
+    cmds = {"sample": sample, "sample_gepa": sample_gepa, "submit": submit, "collect": collect}
+    cmds[sys.argv[1]]()

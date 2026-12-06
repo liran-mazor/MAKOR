@@ -1,4 +1,5 @@
-"""Page-image retriever LoRA pilots (docs/notes/vision_pilot_plan.md), exploratory, held-out.
+"""Page-image retriever LoRA pilots (docs/notes/vision_pilot_plan.md), exploratory, held-out;
+paper 3's page-image training runs (D89, configs/p3/image-search-*.yaml) use the same trainer.
 
 A chat VLM encodes a question (text) or a report page (image only) as the last token's final
 hidden state (the Qwen3-VL-Embedding card's format and pooling); a LoRA on the language model
@@ -497,12 +498,15 @@ def wandb(name: str) -> None:
            for a in ("base", "lora") if (d / a / "report.json").exists()}  # fmt: skip
     sha = hashlib.sha256((d / "lora" / "ranked.json.gz").read_bytes()).hexdigest()
     rid = hashlib.sha1(f"vision_pilot|{name}|{sha}".encode()).hexdigest()[:12]
-    run = wb.init(entity=ENTITY, project="makor-search", id=rid, name=f"vision-pilot/{name}",
-                  group="vision", tags=["exploratory", "held-out", "vision", "pilot"],
+    grp = meta["cfg"].get("wandb_group")  # paper 3's training runs (D89); a pilot has none
+    tags = ["held-out", "vision"] if grp else ["exploratory", "held-out", "vision", "pilot"]
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid,
+                  name=f"{grp or 'vision-pilot'}/{name}", group=grp or "vision", tags=tags,
                   resume="allow", config={**meta["cfg"], "commit": meta.get("commit"),
                   "dirty": meta.get("dirty"), "seed": meta["cfg"]["seed"], "gpu": meta["gpu"],
                   "gpu_hours": meta.get("gpu_hours"), "versions": meta["versions"],
-                  "plan": "docs/notes/vision_pilot_plan.md", "split": "held-out"})  # fmt: skip
+                  "plan": meta["cfg"].get("plan", "docs/notes/vision_pilot_plan.md"),
+                  "split": "held-out"})  # fmt: skip
     for h in hist:
         row = {"train/loss": h["loss"], "train/grad_norm": h["gn"], "train/lr": h["lr"],
                "train/skipped": int(h["skipped"]), "train/sec": h["s"]}  # fmt: skip
@@ -520,7 +524,7 @@ def wandb(name: str) -> None:
                      f"{k}/hi": x["ci_clustered"][1]}  # fmt: skip
         for f, v in r["top1_concentration"].items():
             flat[f"{a}/top1_share/{f}"] = v[f"vision {a}"]["share"]
-    if "lora" in res:
+    if "lora" in res and not grp:  # the pilots' go / promising rule
         flat["gate"] = gate(res["lora"]["arms"]["vision lora"]["r@10"])
     run.summary.update(flat)
     run.finish()

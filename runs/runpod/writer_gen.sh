@@ -6,6 +6,7 @@
 # Run: bash runs/runpod/writer_gen.sh   (env: GPUS, CLOUD (ALL), MAX_H (10), WRITERS)
 # Per writer: MODEL=NAME[=VENV[=MAX_LEN[=FLAGS]]]; VENV nightly = vLLM nightly (new archs);
 # FLAGS comma list of WG_* env (TEXT_ONLY, TRUST). SMOKE_ONLY=1 stops every writer after the smoke.
+# Top-up: `writer_study topup W`, then ARG=--topup JOB=job_topup.json WRITERS=M=W (one writer)
 # Repair round trip: `writer_study repair W`, then ARG=--fix EXTRA="$OUT/W" WRITERS=M=W (one writer)
 # Needs RUNPOD_API_KEY in .env; inputs from `slim.data.writer_study prepare`.
 set -euo pipefail
@@ -70,5 +71,5 @@ fetch
 HOURS=$(python -c "print(round(($(date +%s) - $T0) / 3600, 3))")
 python -c "import json; json.dump({'writers': '$WRITERS', 'commit': '$SHA', 'dirty': $( [ "$DIRTY" = true ] && echo True || echo False ),
   'gpu_type': '$GPUS', 'usd_per_hr': $RATE, 'gpu_hours': $HOURS,
-  'usd': round($RATE * $HOURS, 2)}, open('$OUT/job.json', 'w'), indent=1)"
-cat "$OUT/job.json"
+  'usd': round($RATE * $HOURS, 2)}, open('$OUT/${JOB:-job.json}', 'w'), indent=1)"
+cat "$OUT/${JOB:-job.json}"

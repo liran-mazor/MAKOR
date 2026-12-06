@@ -7,6 +7,11 @@ with the same checker prompt, and the same per-page context-line prompt (`contex
 
     uv run python -m slim.data.writer_study prepare   # -> GEN/inputs (prompt files)
     uv run python -m slim.data.writer_study collect WRITER  # -> GEN/WRITER/*.jsonl
+    uv run python -m slim.data.writer_study topup WRITER    # -> GEN/inputs/WRITER_topup/r3, r4
+
+Top-up (D89 training-set size, the 27B only): rounds 3 and 4 use only the training reports' table
+pages that no kept question of WRITER cites yet, 9 per batch next to 3 rotating anchor pages;
+round 4 is the same pages in a new shuffle, used only if round 3 falls short of the target.
 """
 
 import csv
@@ -80,10 +85,45 @@ def repair(writer: str) -> None:
         rt.check(str(GEN / writer / r))
 
 
+def topup(writer: str) -> None:
+    import random
+
+    cited = {p for x in (GEN / writer / "questions.jsonl").open(encoding="utf-8")
+             for p in json.loads(x)["positives"]}  # fmt: skip
+    anchors: dict[str, list[str]] = {}
+    free: dict[str, list[str]] = {}
+    for r in csv.DictReader(rt.LABELS.open(encoding="utf-8")):
+        f = r["file"].removesuffix(".pdf")
+        if r["kind"] != "table" or f.split("_")[0] in rt.HELD_OUT:
+            continue
+        if rt.ANCHOR.search(r["heading"]):
+            anchors.setdefault(f, []).append(r["page_id"])
+        elif r["page_id"] not in cited:
+            free.setdefault(f, []).append(r["page_id"])
+    key, text = {p for a in anchors.values() for p in a}, rt.page_text()
+    n_other = rt.PER_BATCH - rt.ANCHORS_PER_BATCH
+    for rnd, seed in (("r3", 3), ("r4", 4)):
+        d = GEN / "inputs" / f"{writer}_topup" / rnd
+        d.mkdir(parents=True, exist_ok=True)
+        n = 0
+        for f in sorted(free):
+            pool = random.Random(f"{f}-{seed}").sample(free[f], len(free[f]))
+            anc = random.Random(f"{f}-a{seed}").sample(anchors.get(f, []), len(anchors.get(f, [])))
+            for k, i in enumerate(range(0, len(pool), n_other)):
+                a = [anc[(k * rt.ANCHORS_PER_BATCH + j) % len(anc)]
+                     for j in range(rt.ANCHORS_PER_BATCH)] if anc else []  # fmt: skip
+                ids = sorted(set(a + pool[i : i + n_other]))
+                body = rt.WRITER + "\n\n" + rt._pages_block(ids, text, key)
+                (d / f"w-{f}-{rnd}-{k}.md").write_text(body, "utf-8")
+                n += 1
+        print(f"{rnd}: {n} batches over {sum(map(len, free.values()))} uncited table pages")
+
+
 def collect(writer: str) -> None:
     d = GEN / writer
     rt.OUT = d / "questions.jsonl"
-    rt.collect(*(str(d / r) for r in ("r1", "r2", "r1fix", "r2fix") if (d / r).exists()))
+    rounds = ("r1", "r2", "r1fix", "r2fix", "r3", "r4")
+    rt.collect(*(str(d / r) for r in rounds if (d / r).exists()))
     ctx = [json.loads(x) for x in (d / "ctx_out.jsonl").open(encoding="utf-8")]
     miss = [r["page_id"] for r in ctx if not r["context"].strip()]
     with (d / "context_lines.jsonl").open("w", encoding="utf-8") as f:
@@ -92,5 +132,44 @@ def collect(writer: str) -> None:
     print(f"context lines: {len(ctx)} pages, {len(miss)} empty")
 
 
+def sets(seed: int = 0) -> None:
+    """D92 training sets, same size as Haiku's: each file holds N training-report questions plus
+    all of that writer's held-out rows (left as they are; they are never trained on).
+    A = Haiku (`rerank_train_v2`), B = 27B, C = 27B with GEPA v1 instructions. B is taken in
+    round order (rounds 1-2 shuffled, then round 3, then round 4) so its curve sizes are nested
+    prefixes: 560 < 1,100 < 2,000 < 2,234 < 4,000."""
+    import random
+
+    out = GEN / "sets"
+    out.mkdir(parents=True, exist_ok=True)
+    load = lambda f: [json.loads(x) for x in f.open(encoding="utf-8")]  # noqa: E731
+    a = load(rt.PROC / "rerank_train_v2.jsonl")
+    n = sum(not r["held_out"] for r in a)
+    b_parts = [load(GEN / "qwen35_27b" / f"questions_{k}.jsonl") for k in ("r12", "r3", "r4")]
+    b_held = [r for r in b_parts[0] if r["held_out"]]
+    b = []
+    for part in b_parts:
+        part = [r for r in part if not r["held_out"]]
+        random.Random(seed).shuffle(part)
+        b += part
+    c_all = load(GEN / "qwen35_27b_gepa" / "questions.jsonl")
+    c = [r for r in c_all if not r["held_out"]]
+    random.Random(seed).shuffle(c)
+    files = {"A": [r for r in a if not r["held_out"]], "B": b[:n], "C": c[:n]}
+    held = {"A": [r for r in a if r["held_out"]], "B": b_held,
+            "C": [r for r in c_all if r["held_out"]]}  # fmt: skip
+    for k in (560, 1100, 2000, 4000):
+        files[f"B_{k}"] = b[:k]
+    for name, rows in files.items():
+        with (out / f"{name}.jsonl").open("w", encoding="utf-8") as f:
+            for r in rows + held[name[0]]:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        two = sum(r["two_page"] for r in rows)
+        print(f"{name}: {len(rows)} train ({two} two-page, {len({r['filing'] for r in rows})} "
+              f"filings), {len(held[name[0]])} held-out rows")  # fmt: skip
+
+
 if __name__ == "__main__":
-    {"prepare": prepare, "repair": repair, "collect": collect}[sys.argv[1]](*sys.argv[2:])
+    cmds = {"prepare": prepare, "repair": repair, "collect": collect, "topup": topup}
+    cmds["sets"] = sets
+    cmds[sys.argv[1]](*sys.argv[2:])

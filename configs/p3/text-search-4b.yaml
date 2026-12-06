@@ -1,10 +1,11 @@
 # Paper 3 (D89) text-search LoRA on the one base: question + page text, last-token InfoNCE as the
 # page-image pilot (configs/vision/pilot-35-4b.yaml); data = paper 2's embedder groups (D65).
-# Run: python -m slim.train.text_lora configs/p3/text-search-4b.yaml --data data/processed/embed_train --out OUT
+# Run: bash runs/runpod/p3_train.sh configs/p3/text-search-4b.yaml
+#   (python -m slim.train.text_lora configs/p3/text-search-4b.yaml --data data/processed/embed_train --out OUT)
 name: text-search-4b
 kind: embed
 model: Qwen/Qwen3.5-4B
-revision: main            # resolved to a SHA at run time
+revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06
 dtype: bfloat16
 attn: sdpa
 groups_file: groups.jsonl # slim.data.embed_train_data groups: 3,391 groups, 2,229 questions, 15 reports

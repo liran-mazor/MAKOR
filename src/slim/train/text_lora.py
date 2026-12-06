@@ -1,7 +1,10 @@
 """Paper 3 (D89) LoRAs on the one Qwen/Qwen3.5-4B base: text search and yes/no rerank.
 
 Both train a LoRA on the language model only, like the page-image pilot (vision_lora), so all
-adapters share one base and load in one vLLM engine (slim.serve).
+adapters share one base and load in one vLLM engine (slim.serve). `specialist: true` trains
+the pair's same-size baseline through the same loop (same groups, steps, batches and seed), in
+its own format: Qwen3-Embedding (the card's instructed query and plain page, last token) and
+Qwen3-Reranker as a one-logit seq-cls model with its head trained (D52).
 
 - `embed`: question and page text each encoded as the last token's final hidden state (the
   vision pilot's chat format, L2), InfoNCE over the batch: every query against every page in
@@ -15,9 +18,11 @@ adapters share one base and load in one vLLM engine (slim.serve).
 
     python -m slim.train.text_lora CFG --data DIR --out DIR [--max-steps N]   # GPU job
 OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json.
+Streams to W&B (makor-search, group p3-train): config, commit (GIT_SHA), seed, loss per step.
 """
 
 import argparse
+import hashlib
 import json
 import random
 import time
@@ -26,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from slim.train.cpt import ENTITY, git_sha
 from slim.train.vision_lora import GEN, info_nce, lr_at
 
 PRE = ("<|im_start|>system\nJudge whether the Document meets the requirements based on the "
@@ -93,6 +99,11 @@ def rerank_text(query: str, page: str) -> str:
     return f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {page}{SUF}"
 
 
+def instruct_query(task: str, query: str) -> str:
+    """Qwen3-Embedding's query format (model card); its pages go in as plain text."""
+    return f"Instruct: {task}\nQuery:{query}"
+
+
 # ---------------------------------------------------------------- training (GPU)
 
 
@@ -102,7 +113,14 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
     import torch.nn.functional as F
     import transformers
     from peft import LoraConfig, get_peft_model
-    from transformers import AutoModelForImageTextToText, AutoTokenizer
+    from transformers import (
+        AutoModel,
+        AutoModelForImageTextToText,
+        AutoModelForSequenceClassification,
+        AutoTokenizer,
+    )
+
+    import wandb
 
     T0 = time.time()
     cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
@@ -118,24 +136,40 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
     total = len(steps)
     if max_steps:
         steps = steps[:max_steps]
+    spec, rerank = cfg.get("specialist", False), cfg["kind"] == "rerank"
     tok = AutoTokenizer.from_pretrained(cfg["model"], revision=cfg["revision"])
     tok.padding_side = "right"
-    model = AutoModelForImageTextToText.from_pretrained(
+    auto = (AutoModelForImageTextToText if not spec
+            else AutoModelForSequenceClassification if rerank else AutoModel)  # fmt: skip
+    model = auto.from_pretrained(
         cfg["model"], revision=cfg["revision"], dtype=getattr(torch, cfg["dtype"]),
         attn_implementation=cfg["attn"]).to("cuda")  # fmt: skip
     model.config.use_cache = False
-    lm_w = model.get_output_embeddings().weight
-    yes, no = tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no")
+    if not spec:
+        lm_w = model.get_output_embeddings().weight
+        yes, no = tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no")
     lc = cfg["lora"]
     lora = LoraConfig(r=lc["r"], lora_alpha=lc["alpha"], lora_dropout=lc["dropout"],
-                      target_modules=lc["target_regex"])  # fmt: skip
+                      target_modules=lc["target_regex"],
+                      task_type="SEQ_CLS" if spec and rerank else None)  # fmt: skip
     model = get_peft_model(model, lora)
     n_lora = sum(p.numel() for p in model.parameters() if p.requires_grad)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=cfg["lr"], weight_decay=cfg["weight_decay"])
-    base = model.base_model.model  # the ForConditionalGeneration with LoRA layers inside
+    base = model.base_model.model  # the transformers model with LoRA layers inside
+    enc = base if spec else base.model  # one base: the model under the generation head
+    sha = git_sha()
+    name = cfg["name"] + ("-smoke" if max_steps else "")
+    versions = {"torch": torch.__version__, "transformers": transformers.__version__,
+                "peft": peft.__version__}  # fmt: skip
+    wb = wandb.init(
+        entity=ENTITY, project="makor-search", group="p3-train", name=f"p3-train/{name}",
+        id=hashlib.sha1(f"p3-train|{name}|{sha}".encode()).hexdigest()[:12], resume="allow",
+        config=cfg | {"commit": sha, "smoke": bool(max_steps), "steps_total": total,
+                      "groups": len(groups), "trainable_params": n_lora,
+                      "gpu": torch.cuda.get_device_name(), "versions": versions})  # fmt: skip
 
     def cut(text: str, n: int) -> str:
         ids = tok(text, add_special_tokens=False)["input_ids"]
@@ -146,12 +180,18 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
                 {"role": "user", "content": [{"type": "text", "text": text}]}]  # fmt: skip
         return tok.apply_chat_template(conv, tokenize=False, add_generation_prompt=False) + GEN
 
+    def toks(texts: list[str]):  # a specialist's tokenizer adds its own end token
+        return tok(texts, padding=True, return_tensors="pt", add_special_tokens=spec).to("cuda")
+
     def last_hidden(texts: list[str]):
-        x = tok(texts, padding=True, return_tensors="pt", add_special_tokens=False).to("cuda")
-        h = base.model(
-            input_ids=x["input_ids"], attention_mask=x["attention_mask"]
-        ).last_hidden_state
+        x = toks(texts)
+        h = enc(**x).last_hidden_state
         return h[torch.arange(len(h), device=h.device), x["attention_mask"].sum(1) - 1]
+
+    def yes_no(texts: list[str]):  # logit(yes) - logit(no) per text
+        if spec:  # the seq-cls head is that one logit
+            return base(**toks(texts)).logits.float().view(-1)
+        return last_hidden(texts).float() @ (lm_w[yes] - lm_w[no]).float()
 
     hist = []
     model.train()
@@ -165,22 +205,24 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
             if cfg["kind"] == "embed":
                 negs = [n for g in batch for n in sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
                 plist = [g["pos"] for g in batch] + negs
-                q = F.normalize(last_hidden([chat(cfg["query_instruction"],
-                                                  cut(g["query"], cfg["max_query_tokens"]))
-                                             for g in batch]).float(), dim=-1)  # fmt: skip
-                d = F.normalize(last_hidden([chat(cfg["page_instruction"],
-                                                  cut(pages[p], cfg["max_page_tokens"]))
-                                             for p in plist]).float(), dim=-1)  # fmt: skip
+                qs = [cut(g["query"], cfg["max_query_tokens"]) for g in batch]
+                ps = [cut(pages[p], cfg["max_page_tokens"]) for p in plist]
+                if spec:
+                    qs = [instruct_query(cfg["query_instruction"], x) for x in qs]
+                else:
+                    qs = [chat(cfg["query_instruction"], x) for x in qs]
+                    ps = [chat(cfg["page_instruction"], x) for x in ps]
+                q = F.normalize(last_hidden(qs).float(), dim=-1)
+                d = F.normalize(last_hidden(ps).float(), dim=-1)
                 loss = info_nce(q, d, embed_mask(batch, plist), cfg["tau"])
                 n_items = len(plist)
                 loss.backward()
             else:  # rerank: one group (positive first) per forward, gradients accumulated
                 tot = 0.0
                 for g in batch:
-                    ids = [g["pos"], *sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
-                    h = last_hidden([rerank_text(g["query"], cut(pages[p], cfg["max_page_tokens"]))
-                                     for p in ids]).float()  # fmt: skip
-                    s = h @ (lm_w[yes] - lm_w[no]).float()
+                    pids = [g["pos"], *sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
+                    s = yes_no([rerank_text(g["query"], cut(pages[p], cfg["max_page_tokens"]))
+                                for p in pids])  # fmt: skip
                     lg = F.cross_entropy(s.view(1, -1), torch.zeros(1, dtype=torch.long,
                                                                     device=s.device))  # fmt: skip
                     (lg / len(batch)).backward()
@@ -192,17 +234,22 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
                      "s": round(time.time() - t, 2), "items": n_items})  # fmt: skip
         print(json.dumps(hist[-1]), f"mem {torch.cuda.max_memory_allocated() / 2**30:.1f}G",
               flush=True)  # fmt: skip
+        wb.log({"train/loss": hist[-1]["loss"], "train/grad_norm": gn,
+                "train/lr": hist[-1]["lr"], "train/sec": hist[-1]["s"]}, step=step)  # fmt: skip
     model.save_pretrained(out / "adapter")
     (out / "history.json").write_text(json.dumps(hist))
     wall = time.time() - T0
-    meta = {"cfg": cfg, "steps_total": total, "steps_done": len(hist), "smoke": bool(max_steps),
+    meta = {"cfg": cfg, "commit": sha, "wandb": wb.url, "steps_total": total,
+            "steps_done": len(hist), "smoke": bool(max_steps),
             "groups": len(groups), "trainable_params": n_lora,
             "finite": all(np.isfinite(h["loss"]) for h in hist),
             "gpu": torch.cuda.get_device_name(), "gpu_hours_this_session": round(wall / 3600, 3),
             "max_mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
-            "versions": {"torch": torch.__version__, "transformers": transformers.__version__,
-                         "peft": peft.__version__}}  # fmt: skip
+            "versions": versions}  # fmt: skip
     (out / "meta.json").write_text(json.dumps(meta, indent=1))
+    wb.summary.update({k: meta[k] for k in ("steps_done", "finite", "gpu_hours_this_session",
+                                            "max_mem_gb")})  # fmt: skip
+    wb.finish()
     print(f"done {len(hist)}/{total} steps in {wall:.0f} s", flush=True)
 
 

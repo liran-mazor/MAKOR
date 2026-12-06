@@ -110,9 +110,25 @@ def fix(model: str, name: str) -> None:
     (d / "meta_fix.json").write_text(json.dumps({"model": model, "stages": w.meta}, indent=1))
 
 
+def topup(model: str, name: str) -> None:
+    """D89 top-up: rounds 3 and 4 (`writer_study topup`), then the round trip; no smoke, no
+    context lines (the pages are the same). Meta in meta_topup.json."""
+    d, inp = Path("/out") / name, Path(f"/app/data/processed/writer_study/inputs/{name}_topup")
+    for r in ("r3", "r4"):
+        shutil.copytree(inp / r, d / r, dirs_exist_ok=True)
+    w = Writer(model)
+    write_files(w, "write-topup", sorted(f for r in ("r3", "r4") for f in (d / r).glob("w-*.md")))
+    for r in ("r3", "r4"):
+        rt.check(str(d / r))
+    write_files(w, "check-topup", sorted(f for r in ("r3", "r4") for f in (d / r).glob("c-*.md")))
+    (d / "meta_topup.json").write_text(json.dumps({"model": model, "stages": w.meta}, indent=1))
+
+
 def main(model: str, name: str, smoke: str) -> None:
     if smoke == "--fix":
         return fix(model, name)
+    if smoke == "--topup":
+        return topup(model, name)
     d, inp = Path("/out") / name, Path("/app/data/processed/writer_study/inputs")
     for r in ("r1", "r2"):
         shutil.copytree(inp / r, d / r, dirs_exist_ok=True)

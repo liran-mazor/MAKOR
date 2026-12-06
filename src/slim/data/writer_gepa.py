@@ -168,7 +168,7 @@ def grade(lines: list[str], text: dict[str, str]) -> tuple[list[dict], list[dict
 
 def check_prompt(qs: list[dict], text: dict[str, str]) -> str:
     ids = sorted({p for q in qs for p in q["pages"]})
-    listing = "\n".join(f"q{i}: {q['question']}" for i, q in enumerate(qs))
+    listing = "\n".join(f"q{i}: {q.get('question', '')}" for i, q in enumerate(qs))
     return rt.CHECKER + "\n\n" + rt._pages_block(ids, text) + "\n\nQuestions:\n" + listing
 
 
@@ -288,6 +288,67 @@ def smoke(url: str) -> None:
     (OUT / "smoke.json").write_text(json.dumps(rows, indent=1))
 
 
+def dump(url: str) -> None:
+    """Seed and GEPA v1 on the test batches, writer seed 0, keeping the kept questions for the
+    blind Opus audit (the test itself saved counts only)."""
+    data, text, w = load_batches(), rt.page_text(), Writer(url, 0)
+    out = GEN / "gepa_audit"
+    out.mkdir(parents=True, exist_ok=True)
+    v1 = (GEN / "gepa" / "writer_tuned.txt").read_text("utf-8")
+    for name, prompt in (("seed", rt.WRITER), ("gepa_v1", v1)):
+        res, n_kept = run_batches(w, prompt, data["test"], text), 0
+        with (out / f"kept_{name}.jsonl").open("w", encoding="utf-8") as f:
+            for r in res:
+                passed, _ = grade(json_lines(r["raw"]), text)
+                for q in passed:
+                    if r["verdicts"][q["_v"]]["verdict"].startswith("KEPT"):
+                        n_kept += 1
+                        f.write(json.dumps({"writer": name, "batch": r["batch"], "status": "kept",
+                                            "pages": q["pages"], "values": q["values"],
+                                            "formula": q.get("formula"), "answer": q.get("answer"),
+                                            "question": q.get("question")},
+                                           ensure_ascii=False) + "\n")  # fmt: skip
+        print(name, f"{len(res)} batches, kept {n_kept}", flush=True)
+
+
+def gen(url: str) -> None:
+    """D92 set C: GEPA v1 instructions on every round-1 and round-2 writer batch of the 15
+    training reports (Haiku's and the 27B arm's batches), writer seed 0, same checks and round
+    trip. Exact repeats of a question in the same filing are dropped. -> qwen35_27b_gepa/"""
+    text, w = rt.page_text(), Writer(url, 0)
+    v1 = (GEN / "gepa" / "writer_tuned.txt").read_text("utf-8")
+    batches = [{"batch": f"{f.parent.name}/{f.stem[2:]}",
+                "pages": f.read_text("utf-8").removeprefix(rt.WRITER + "\n\n")}
+               for f in sorted((GEN / "inputs").glob("r[12]/w-*.md"))]  # fmt: skip
+    out, seen, n, dup = GEN / "qwen35_27b_gepa", set(), 0, 0
+    out.mkdir(parents=True, exist_ok=True)
+    res = run_batches(w, v1, batches, text)
+    with (out / "questions.jsonl").open("w", encoding="utf-8") as f:
+        for r in res:
+            passed, _ = grade(json_lines(r["raw"]), text)
+            for k, q in enumerate(passed):
+                if not r["verdicts"][q["_v"]]["verdict"].startswith("KEPT"):
+                    continue
+                filing = q["pages"][0].rsplit("_p", 1)[0]
+                if (filing, q.get("question")) in seen:
+                    dup += 1
+                    continue
+                seen.add((filing, q.get("question")))
+                n += 1
+                f.write(json.dumps({
+                    "id": f"{r['batch'].replace('/', '-')}-{k}", "filing": filing,
+                    "question": q.get("question"), "positives": q["pages"],
+                    "values": q["values"], "answer": q.get("answer"),
+                    "two_page": len(set(q["pages"])) > 1,
+                    "held_out": filing.split("_")[0] in rt.HELD_OUT,
+                }, ensure_ascii=False) + "\n")  # fmt: skip
+    written, two = sum(r["n"] for r in res), sum(r["two"] for r in res)
+    summary = {"batches": len(res), "written": written, "kept": n, "repeats_dropped": dup,
+               "two_page_before_dedup": two}  # fmt: skip
+    (out / "meta.json").write_text(json.dumps(summary, indent=1))
+    print(summary, flush=True)
+
+
 def _feedback(r: dict, raw_chars: int = 8000) -> dict:
     fb = "\n".join(f"- {v['q']} -> {v['verdict']}" for v in r["verdicts"])
     return {"Inputs": {"report batch": r["batch"]}, "Generated Outputs": r["raw"][:raw_chars],
@@ -328,19 +389,23 @@ def test(url: str) -> None:
                     ("oneshot", GEN / "gepa2" / "writer_oneshot.txt")):  # fmt: skip
         if f.exists():
             prompts[name] = f.read_text("utf-8")
-    rows = []
+    done = OUT / "test_rows.jsonl"  # appended per arm, so a crash loses one arm at most
+    rows = [json.loads(x) for x in done.open(encoding="utf-8")] if done.exists() else []
     for name, prompt in prompts.items():
         for seed in (0, 1):
+            if any(r["prompt"] == name and r["seed"] == seed for r in rows):
+                continue
+            arm = []
             for r in run_batches(Writer(url, seed), prompt, data["test"], text):
                 code = sum(not v["verdict"].startswith("DROPPED: ") or "second reading" in
                            v["verdict"] for v in r["verdicts"])  # fmt: skip
-                rows.append({"prompt": name, "seed": seed, "batch": r["batch"], "n": r["n"],
+                arm.append({"prompt": name, "seed": seed, "batch": r["batch"], "n": r["n"],
                              "code": code, "kept": r["kept"], "two": r["two"],
                              "score": r["score"]})  # fmt: skip
+            with done.open("a", encoding="utf-8") as f:
+                f.writelines(json.dumps(r) + "\n" for r in arm)
+            rows += arm
             print(name, seed, "done", flush=True)
-    with (OUT / "test_rows.jsonl").open("w", encoding="utf-8") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
     key = {(r["prompt"], r["seed"], r["batch"]): r for r in rows}
     base = [r for r in rows if r["prompt"] == "seed"]
     summary = {"batches": len(data["test"]), "reports": len({r["batch"] for r in base}) // 8}
@@ -362,4 +427,6 @@ def test(url: str) -> None:
 
 
 if __name__ == "__main__":
-    {"run": run, "smoke": smoke, "oneshot": oneshot, "test": test}[sys.argv[1]](*sys.argv[2:])
+    cmds = {"run": run, "smoke": smoke, "oneshot": oneshot, "test": test, "dump": dump}
+    cmds["gen"] = gen
+    cmds[sys.argv[1]](*sys.argv[2:])
