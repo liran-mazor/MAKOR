@@ -1,7 +1,7 @@
 # Data curve, text search on set B (D89 program item 6, D92; exploratory): the one-base
 # text-search adapter trained on the first 560 / 1,100 / 2,000 / 4,000 of the 27B's questions
 # (2 passes each) and on the 4,000 for 1 pass ranks the 3 held-out reports on the 27B's page
-# text. The 2,234 point is writer arm B, ranked in heldout-writers.
+# text.
 # Run: bash runs/runpod/p3_eval.sh configs/p3/eval-heldout-curve.yaml
 name: heldout-curve
 inputs: inputs_27b        # p3_heldout inputs 27b: the 27B's context lines, every question set
@@ -27,11 +27,8 @@ arms:
   - name: text-search-4b-b4000-1pass
     config: configs/p3/text-search-4b-b4000-1pass.yaml
     adapter: data/processed/p3/text-search-4b-b4000-1pass/adapter
-compare:                  # a - b, paired; the first is the comparison D89 fixed, the others
-  - [text-search-4b-b4000-1pass, text-search-4b-b2000]   # describe the curve's ends
-  - [text-search-4b-b4000, text-search-4b-set-b]
+compare:                  # a - b, paired; the first is the comparison D89 fixed, the other
+  - [text-search-4b-b4000-1pass, text-search-4b-b2000]   # describes the curve's two ends
   - [text-search-4b-b4000, text-search-4b-b560]
-extra:
-  - [text-search-4b-set-b, data/processed/p3_eval/heldout-writers/text-search-4b-set-b/ranked.json.gz]
 hybrids:                  # the untrained first stage on this page text
   hybrid bgem3+bm25 (27b lines): inputs_27b

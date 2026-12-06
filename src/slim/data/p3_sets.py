@@ -6,10 +6,9 @@ Set A (Haiku) was mined in steps: BGE-M3 vectors (runs/kaggle/bgem3-train), hybr
 runs/modal_jobs/mine_4b.py), hard negatives (`negs`), then the embedder's pools
 (`embed_train_data pool`), a fine-tuned reranker's scores and `groups`. Every step here calls
 that same function, pointed at the set's own directory, so B and C are mined by the code that
-mined A. What differs is fixed in D92: the page context lines are the 27B's (an arm's lines
-come from its own writer), the embedder's teacher is the arm's own rerank LoRA (A's teacher was
-a reranker fine-tuned on set A), and the GPU steps run on a pod (runs/runpod/p3_mine.sh) through
-the trainer's own scoring class instead of vLLM on Modal and a Kaggle kernel.
+mined A. What differs is fixed in D92: the page context lines are the 27B's, and the GPU steps
+run on a pod (runs/runpod/p3_mine.sh) through the trainer's own scoring class instead of vLLM on
+Modal and a Kaggle kernel. The embedder's teacher is set A's (MAKOR-Rerank, D52's adapter).
 
     uv run python -m slim.data.p3_sets check_a             # the steps rebuild set A's own files
     uv run python -m slim.data.p3_sets prep                # -> p3_sets/{B,C}/, p3_sets/bgem3_in/

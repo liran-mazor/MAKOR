@@ -102,5 +102,5 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D89** Paper 3 plan ("Swap the Adapter") · live · one Qwen3.5-4B base + 4 LoRAs, each non-inferior (−3 pts) to a same-size specialist; serving cost of 3 setups; parity pass (build #2); 7 training runs pre-registered 2026-12-06 (not run); writer study moved to D92.
 - **D90** Continued pretraining tests fixed before the runs · live · H2 = seen-minus-unseen change in F vs dose 0, seeds must agree on sign; sharpens D33, D79, D82.
 - **D91** Paper 2 claim: AI-written questions rank off-the-shelf systems fairly but overstate trained ones · live · amends D88; τ-b 0.79 with, 0.92 without the two trained systems (post hoc).
-- **D92** Paper 3 secondary study: who writes the training questions (writer study, GEPA) · live, exploratory · split from D89; local writer passes if CI lower end > −2 pts r@10.
+- **D92** Paper 3 secondary study: who writes the training questions (writer study, GEPA) · live, exploratory · split from D89; local writer passes if CI lower end > −2 pts r@10; writer arms dropped 2026-12-06 (budget) before any was trained.
 - **D93** Paper 1 design: cause plus repair · live (numbered D57 until 2026-12-06) · SFT / SFT→GRPO / SFT→GRPO+grounding / SFT→OPD; H1 reworded by D62; GRPO only moves to Q3.
