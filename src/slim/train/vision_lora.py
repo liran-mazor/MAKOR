@@ -403,6 +403,13 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
                         "scaler": scaler.state_dict(), "hist": hist, "step": step + 1},
                        ck.with_suffix(".tmp"))  # fmt: skip
             os.replace(ck.with_suffix(".tmp"), ck)
+        ev = cfg.get("eval_every")  # score held-out along the way (learning curve)
+        if ev and (step + 1) % ev == 0 and step + 1 < total and not smoke:
+            model.save_pretrained(out / f"adapter_s{step + 1}")
+            ranked, tm = rank(enc, held, eval_pages, cfg, model)
+            _write_ranked(out / f"lora_s{step + 1}", ranked, tm)
+            model.train()
+            print(f"scored held-out at step {step + 1}", flush=True)
     done = len(hist) and hist[-1]["step"] == total - 1
     timing["train_s"] = round(time.time() - t_train, 1)
     model.save_pretrained(out / "adapter")
