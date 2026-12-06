@@ -11,7 +11,8 @@
 #   env: GPUS, CLOUD (SECURE), MAX_H (6), SMOKE=1 (6 steps and, for image, a small eval; out
 #        <name>-smoke). A full run needs its code committed: a run is config + commit.
 # A config with `set: DIR` trains on another question set's files (slim.data.p3_sets train)
-# instead of set A's.
+# instead of set A's; an image config with `score_adapter: DIR` trains nothing and ranks the
+# held-out rows with that saved adapter.
 # Needs RUNPOD_API_KEY and WANDB_API_KEY in .env.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -22,8 +23,9 @@ P=data/processed
 META=$(uv run python -c "
 import sys, yaml
 c = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
-print(c['name'], c['kind'], c['model'], c['revision'], c.get('set', '-'))" "$CFG" | tr -d '\r')
-read -r NAME KIND MODEL REV SET <<<"$META"
+print(c['name'], c['kind'], c['model'], c['revision'], c.get('set', '-'),
+      c.get('score_adapter', '-'))" "$CFG" | tr -d '\r')
+read -r NAME KIND MODEL REV SET ADAPTER <<<"$META"
 if [ "$SET" = - ]; then  # set A
   ROWS=$P/rerank_train_v2.jsonl NEGS=$P/rerank_train_negs.jsonl
   RPAGES=$P/train_search/modal/pages.json GRP=$P/embed_train/groups.jsonl EPAGES=$P/embed_train/pages.json
@@ -41,6 +43,8 @@ print(' '.join(sorted({'data/raw/' + r['filing'] + '.pdf' for r in rows})))" | t
           OUT=$P/vision_pilot/$NAME ;;
   *) echo "unknown kind '$KIND' in $CFG"; exit 1 ;;
 esac
+[ "$ADAPTER" = - ] ||  # an image config that only scores a trained adapter (`score_adapter`)
+  FILES="$FILES $ADAPTER/adapter_config.json $ADAPTER/adapter_model.safetensors"
 OUT=$OUT${SMOKE:+-smoke}
 for f in $FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
 [ ! -e "$OUT/meta.json" ] || { echo "$OUT already holds a run: move it first"; exit 1; }

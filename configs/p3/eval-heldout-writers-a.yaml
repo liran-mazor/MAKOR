@@ -1,0 +1,25 @@
+# Writer study (D92, D89 program item 5; exploratory), arm A: the set-A text-search and rerank
+# adapters (trained on Haiku's questions) rank the 3 held-out reports for the other writers'
+# questions and the analyst-derived ones, on Haiku's page text. The rerank arm skips set A: its
+# set-A ranking is in heldout-a (same adapter, same candidates). Scored inside
+# eval-heldout-writers.yaml beside arms B and C.
+# Run: bash runs/runpod/p3_eval.sh configs/p3/eval-heldout-writers-a.yaml
+name: heldout-writers-a
+plan: docs/decisions/D92.md
+inputs: inputs_haiku      # p3_heldout inputs haiku: Haiku's context lines, every question set
+batch_tokens: 32768
+top_k: 100
+rerank_top: 50
+rerank_sets: [A, B, C, H] # the job's default; a smoke reranks a few set-A questions
+score_sets: [A, B, C, H]  # H = the 60 analyst-derived held-out questions (D88), hit@10
+references: false         # set A's other rows are scored in heldout-a
+arms:
+  - name: text-search-4b
+    config: configs/p3/text-search-4b.yaml
+    adapter: data/processed/p3/text-search-4b/adapter
+  - name: rerank-4b
+    config: configs/p3/rerank-4b.yaml
+    adapter: data/processed/p3/rerank-4b/adapter
+    rerank_sets: [B, C, H]
+hybrids:                  # the untrained first stage on this page text: how hard each set is
+  hybrid bgem3+bm25 (haiku lines): inputs_haiku

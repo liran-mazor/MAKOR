@@ -13,6 +13,8 @@ The held-out reports are ranked before (step 0) and after training, in the
 
 DIR holds rows.jsonl (rerank_train_v2 rows), negs.jsonl (rerank_train_negs) and pdfs/*.pdf.
 OUT gets base/ and lora/ (ranked.json.gz), ckpt/ (resume), adapter/, meta.json, history.json.
+A config with `score_adapter: DIR` trains nothing: that saved adapter ranks the run's held-out
+rows (a trained arm scored on other question sets, D92).
 """
 
 import argparse
@@ -310,6 +312,8 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
     steps = schedule(items, cfg["batch"], cfg["epochs"], cfg["hard_top"], seed)
     if cfg.get("max_steps"):  # a fixed step budget on a larger set (D89 data curve)
         steps = steps[: cfg["max_steps"]]
+    if cfg.get("score_adapter"):  # no training: a trained adapter ranks this run's held-out rows
+        steps = []
     import pymupdf
 
     n_pages = {f: len(pymupdf.open(data / "pdfs" / f"{f}.pdf"))
@@ -346,6 +350,14 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
         target_modules=lc["target_regex"]))  # fmt: skip
     n_lora = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print("trainable", n_lora, flush=True)
+    if cfg.get("score_adapter"):
+        from safetensors.torch import load_file
+
+        state = load_file(Path(cfg["score_adapter"]) / "adapter_model.safetensors")
+        res = set_peft_model_state_dict(model, state)
+        if res.unexpected_keys or len(state) != len(get_peft_model_state_dict(model)):
+            raise ValueError(f"{cfg['score_adapter']} does not fit this config's LoRA")
+        print(f"loaded {len(state)} adapter tensors from {cfg['score_adapter']}", flush=True)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=cfg["lr"], weight_decay=cfg["weight_decay"])

@@ -16,13 +16,19 @@ vision_search.report); `wandb` logs the job and adds each trained arm's scores t
 training run.
 
     uv run python -m slim.eval.p3_heldout inputs                     # -> p3_eval/inputs/
+    uv run python -m slim.eval.p3_heldout inputs haiku|27b           # -> p3_eval/inputs_<form>/
     python -m slim.eval.p3_heldout rank JOB.yaml --data DIR --out DIR [--smoke]   # GPU job
     python -m slim.eval.p3_heldout pairs CFG --data DIR --out FILE [--adapter DIR]  # GPU, mining
     uv run python -m slim.eval.p3_heldout report JOB.yaml
     uv run --extra track python -m slim.eval.p3_heldout wandb JOB.yaml
 
+The writer arms (D92) are scored on every question set with their own writer's page text:
+`inputs haiku` and `inputs 27b` pack the held-out pages with that writer's context lines and
+the hybrid top 50 of every held-out question on that text; an arm of a job names its directory
+(`inputs:`) and the sets its reranker scores (`rerank_sets:`).
+
 Question ids: set A (Haiku, `rerank_train_v2`) keeps its ids; sets B and C (D92) get a `B:` /
-`C:` prefix, because writers reuse batch names.
+`C:` prefix, because writers reuse batch names; the analyst-derived questions (D88) are set H.
 """
 
 import argparse
@@ -192,20 +198,32 @@ def rank(job_path: str, data: str, out: str, smoke: bool = False) -> None:
 
     job = yaml.safe_load(Path(job_path).read_text(encoding="utf-8"))
     data, out = Path(data), Path(out)
-    pages = json.loads((data / "pages.json").read_text(encoding="utf-8"))
-    qs = [json.loads(x) for x in (data / "questions.jsonl").open(encoding="utf-8")]
-    cands = json.loads((data / "cands.json").read_text(encoding="utf-8"))
-    if smoke:  # a few questions and their candidate pages: checks every arm end to end
-        qs = [q for q in qs if q["set"] == job["rerank_sets"][0]][:SMOKE_Q]
-        cands = {q["id"]: cands[q["id"]][:SMOKE_CANDS] for q in qs}
-        keep = {p for q in qs for p in cands[q["id"]] + q["positives"]}
-        pages = {p: pages[p] for p in sorted(keep)}
+    loaded = {}  # inputs directory -> (pages, questions, candidates)
+
+    def load(name: str | None) -> tuple[dict, list, dict]:
+        """DATA, or the directory beside it that an arm names (`inputs:`)."""
+        src = data.with_name(name) if name else data
+        if src not in loaded:
+            pages = json.loads((src / "pages.json").read_text(encoding="utf-8"))
+            qs = [json.loads(x) for x in (src / "questions.jsonl").open(encoding="utf-8")]
+            cands = json.loads((src / "cands.json").read_text(encoding="utf-8"))
+            if smoke:  # a few questions and their candidate pages: checks every arm end to end
+                qs = [q for q in qs if q["set"] == job["rerank_sets"][0]][:SMOKE_Q]
+                cands = {q["id"]: cands[q["id"]][:SMOKE_CANDS] for q in qs}
+                keep = {p for q in qs for p in cands[q["id"]] + q["positives"]}
+                pages = {p: pages[p] for p in sorted(keep)}
+            loaded[src] = pages, qs, cands
+        return loaded[src]
+
     versions = {"torch": torch.__version__, "transformers": transformers.__version__,
                 "peft": peft.__version__}  # fmt: skip
     for a in job["arms"]:
         d = out / a["name"]
         if (d / "ranked.json.gz").exists():
             continue
+        pages, qs, cands = load(a.get("inputs"))
+        # the sets a rerank arm scores: its own list, else the job's (a smoke: the job's first)
+        sets = job["rerank_sets"][:1] if smoke else a.get("rerank_sets", job["rerank_sets"])
         cfg = yaml.safe_load(Path(a["config"]).read_text(encoding="utf-8"))
         t0 = time.time()
         torch.cuda.reset_peak_memory_stats()
@@ -218,9 +236,10 @@ def rank(job_path: str, data: str, out: str, smoke: bool = False) -> None:
             if cfg["kind"] == "embed":
                 ranked, n = embed_rank(arm, pages, qs, job)
             else:
-                ranked, n = rerank(arm, pages, qs, cands, job)
+                ranked, n = rerank(arm, pages, qs, cands, job | {"rerank_sets": sets})
         d.mkdir(parents=True, exist_ok=True)
         meta = {"arm": a["name"], "cfg": cfg, "adapter": a.get("adapter"), "smoke": smoke,
+                "inputs": a.get("inputs", data.name),
                 "seconds": round(time.time() - t0, 1), "gpu": torch.cuda.get_device_name(),
                 "max_mem_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
                 "versions": versions, "commit": os.environ.get("GIT_SHA")} | n  # fmt: skip
@@ -242,8 +261,10 @@ def _root() -> Path:
     return PROC / "p3_eval"
 
 
-def held_rows() -> list[dict]:
-    """Every writer's held-out questions (never trained on), with the set-unique id."""
+def held_rows(analyst: bool = False) -> list[dict]:
+    """Every writer's held-out questions (never trained on), with the set-unique id. With
+    `analyst`, also the 60 analyst-derived held-out questions (D88) as set H: each of their gold
+    pages holds the whole answer, so `any` marks them (a hit is any gold page in the top k)."""
     from slim.eval.search_test import PROC
 
     rows = []
@@ -253,14 +274,99 @@ def held_rows() -> list[dict]:
             if r["held_out"]:
                 qid = r["id"] if s == "A" else f"{s}:{r['id']}"
                 rows.append(r | {"id": qid, "set": s})
+    if analyst:
+        f = PROC / "analyst_qs" / "held_out_analyst.jsonl"
+        for r in map(json.loads, f.open(encoding="utf-8")):
+            rows.append({"id": f"H:{r['id']}", "filing": r["filing"], "question": r["question"],
+                         "positives": r["gold"], "two_page": False, "held_out": True,
+                         "any": True, "set": "H"})  # fmt: skip
     return rows
 
 
-def inputs() -> None:
+def _question_vectors(rows: list[dict]) -> np.ndarray:
+    """BGE-M3 vectors of held-out questions, in row order, from the run that embedded each set:
+    set A's Kaggle kernel, the mining pod of B and C (slim.data.p3_sets), D88's analyst run."""
+    from slim.eval.search_test import PROC
+
+    def jl(f: Path) -> list[dict]:
+        return [json.loads(x) for x in f.open(encoding="utf-8")]
+
+    vec = {}
+    Q = np.load(PROC / "train_search" / "bgem3" / "q.npy")
+    vec |= {r["id"]: Q[i] for i, r in enumerate(jl(PROC / "rerank_train_v2.jsonl"))}
+    for s in "BC":
+        d = PROC / "p3_sets" / s
+        Q = np.load(d / "search" / "bgem3" / "q.npy")
+        vec |= {f"{s}:{r['id']}": Q[i] for i, r in enumerate(jl(d / "questions.jsonl"))}
+    a = PROC / "analyst_qs"
+    Q = json.loads((a / "work" / "embed_out.json").read_text())["bge-m3"]
+    vec |= {f"H:{r['id']}": np.asarray(Q[i])
+            for i, r in enumerate(jl(a / "held_out_analyst.jsonl"))}  # fmt: skip
+    out = np.stack([vec[r["id"]] for r in rows]).astype(np.float32)
+    return out / np.linalg.norm(out, axis=1, keepdims=True)
+
+
+def _writer_inputs(form: str) -> None:
+    """p3_eval/inputs_<form>/: the held-out pages with one writer's context lines (`haiku`: set
+    A's page text; `27b`: the same pages with the 27B's lines, D92) and the hybrid top 50 of
+    every held-out question on that text, built by the function that built set A's
+    (rerank_train_data.cands, pointed at a work directory). The question sets whose hybrid on
+    this text exists already (A on Haiku's lines; B and C on the 27B's) must come out the same."""
+    from slim.data import rerank_train_data as rt
+    from slim.eval.search_test import PROC
+
+    src = {"haiku": PROC / "train_search", "27b": PROC / "p3_sets" / "B" / "search"}[form]
+    stored = {"haiku": [("A", "", PROC / "train_search" / "hybrid+ctx.json")],
+              "27b": [(s, f"{s}:", PROC / "p3_sets" / s / "search" / "hybrid+ctx.json")
+                      for s in "BC"]}[form]  # fmt: skip
+    d = _root() / f"inputs_{form}"
+    w = d / "work"
+    (w / "search" / "kaggle").mkdir(parents=True, exist_ok=True)
+    (w / "search" / "bgem3").mkdir(parents=True, exist_ok=True)
+
+    def held(pid: str) -> bool:
+        return pid.split("_")[0] in rt.HELD_OUT
+
+    corpus = [r for r in map(json.loads, (src / "kaggle" / "corpus.jsonl").open(encoding="utf-8"))
+              if held(r["page_id"])]  # fmt: skip
+    ids = json.loads((src / "bgem3" / "ids.json").read_text())
+    keep = [i for i, p in enumerate(ids) if held(p)]
+    rows = held_rows(analyst=True)
+    assert {r["page_id"] for r in corpus} >= {p for r in rows for p in r["positives"]}
+    with (w / "search" / "kaggle" / "corpus.jsonl").open("w", encoding="utf-8") as f:
+        for r in corpus:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    b = w / "search" / "bgem3"
+    (b / "ids.json").write_text(json.dumps([ids[i] for i in keep]))
+    np.save(b / "pages_ctx.npy", np.load(src / "bgem3" / "pages_ctx.npy")[keep])
+    np.save(b / "q.npy", _question_vectors(rows))
+    with (d / "questions.jsonl").open("w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    rt.OUT, rt.SEARCH = d / "questions.jsonl", w / "search"
+    rt.cands()
+    cands = json.loads((w / "search" / "hybrid+ctx.json").read_text(encoding="utf-8"))
+    for s, pre, f in stored:
+        old = json.loads(f.read_text(encoding="utf-8"))
+        mine = [r["id"] for r in rows if r["set"] == s]
+        bad = [q for q in mine if cands[q] != old[q[len(pre) :]]]
+        assert not bad, f"set {s}: {len(bad)} questions differ from the stored hybrid"
+        print(f"set {s}: {len(mine)} questions, the same top 50 as the stored hybrid")
+    pages = {r["page_id"]: f"{r['ctx']}\n{r['text']}" for r in corpus}
+    (d / "pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+    (d / "cands.json").write_text(json.dumps(cands), encoding="utf-8")
+    n = {s: sum(r["set"] == s for r in rows) for s in "ABCH"}
+    print(f"{d}: {len(pages)} pages, questions {n}")
+
+
+def inputs(form: str = "") -> None:
     """Held-out pages in the searched text form (context line + heading + page, as the training
-    pages), the three writers' held-out questions, and each question's hybrid top 50."""
+    pages), the three writers' held-out questions, and each question's hybrid top 50. With a
+    form (`haiku`, `27b`): the writer arms' inputs, see _writer_inputs."""
     from slim.data.rerank_train_data import HELD_OUT, SEARCH, _search_text
 
+    if form:
+        return _writer_inputs(form)
     d = _root() / "inputs"
     d.mkdir(parents=True, exist_ok=True)
     pages = {p: t for p, t in _search_text().items() if p.split("_")[0] in HELD_OUT}
@@ -299,11 +405,19 @@ def _references(qs: list[dict], top: int) -> dict[str, dict]:
     return rows
 
 
+def _sq(q: dict) -> dict:
+    """A held-out row in sealed_run's question form: one slot per gold page, or, for an `any`
+    row (set H), one slot that any gold page fills, so its r@10 is hit@10."""
+    pos = list(dict.fromkeys(q["positives"]))
+    slots = [pos] if q.get("any") else [[p] for p in pos]
+    return {"id": q["id"], "filing": q["filing"], "gold": slots, "values": [],
+            "statement": [False] * len(slots)}  # fmt: skip
+
+
 def score_arms(arms: dict[str, dict], qs: list[dict], pairs: list[list[str]]) -> dict:
     """arms: name -> {qid: ranked page ids}. Point values with clustered and question-level 95%
     intervals, and a - b for each pair (paired, same resamples)."""
     from slim.eval.sealed_run import _ratio, compare, per_question, resamples
-    from slim.eval.vision_search import _sq
 
     sq = [_sq(q) for q in qs]
     vals = {}
@@ -334,26 +448,59 @@ def score_arms(arms: dict[str, dict], qs: list[dict], pairs: list[list[str]]) ->
                                   for i, q in enumerate(qs)}}  # fmt: skip
 
 
+def writer_readout(sets: dict, writers: dict, base: dict) -> dict:
+    """D92's read-out for each job. writers: job -> {writer set: arm}; base: writer set -> the
+    untrained first stage on that writer's page text; sets: question set -> score_arms output.
+    Leave-own-out mean: the unweighted mean of an arm's r@10 on the two sets it did not write,
+    and the same mean of (arm - base), because the sets are not equally hard and each arm is
+    scored on a different pair of them. Local - Haiku: arm B (C) minus arm A on the set neither
+    wrote (C for B, B for C), on Haiku's own set A and on the analyst questions H."""
+    out = {}
+    for kind, arm in writers.items():
+        loo, gain = {}, {}
+        for w, a in arm.items():
+            on = [sets[s]["arms"] for s in "ABC" if s != w and a in sets[s]["arms"]]
+            loo[w] = sum(x[a]["r@10"] for x in on) / 2 if len(on) == 2 else None
+            gain[w] = (sum(x[a]["r@10"] - x[base[w]]["r@10"] for x in on) / 2
+                       if len(on) == 2 else None)  # fmt: skip
+        diff = {}
+        for w, other in (("B", "C"), ("C", "B")):
+            for s in (other, "A", "H"):
+                c = sets.get(s, {}).get("compare", {}).get(f"{arm[w]} - {arm['A']}")
+                if c:
+                    diff[f"{w} - A on {s}"] = c["r@10"]
+        out[kind] = {"leave_own_out_r@10": loo, "leave_own_out_gain_r@10": gain,
+                     "local_minus_haiku_r@10": diff}  # fmt: skip
+    return out
+
+
 def report(job_path: str) -> None:
     from slim.eval.search_test import ROOT
 
     job = yaml.safe_load(Path(job_path).read_text(encoding="utf-8"))
     d = _root() / job["name"]
-    rows = [json.loads(x) for x in (_root() / "inputs" / "questions.jsonl").open(encoding="utf-8")]
+    qfile = _root() / job.get("inputs", "inputs") / "questions.jsonl"
+    rows = [json.loads(x) for x in qfile.open(encoding="utf-8")]
     ranked, sha = {}, {}
     for a in job["arms"]:
         f = d / a["name"] / "ranked.json.gz"
         ranked[a["name"]] = _load_ranked(f)
         sha[a["name"]] = hashlib.sha256(f.read_bytes()).hexdigest()
-    for name, f in (job.get("extra") or {}).items():  # other runs' rankings, e.g. page-image
-        ranked[name] = _load_ranked(ROOT / f)
+    extra = job.get("extra") or []  # other runs' rankings ({name: file} or [[name, file]]); a
+    for name, f in extra.items() if isinstance(extra, dict) else extra:  # repeated name adds
+        ranked[name] = ranked.get(name, {}) | _load_ranked(ROOT / f)  # questions to that arm
+    for name, src in (job.get("hybrids") or {}).items():  # the untrained first stage of an inputs
+        ranked[name] = json.loads((_root() / src / "cands.json").read_text(encoding="utf-8"))
+    writers = job.get("writers") or {}
+    pairs = (job.get("compare") or []) + [[arm[w], arm["A"]] for arm in writers.values()
+                                          for w in "BC"]  # fmt: skip
     res = {"name": job["name"], "inputs_sha256": sha, "sets": {}}
     for s in job.get("score_sets", ["A"]):
         qs = [r for r in rows if r["set"] == s]
         arms = {a: r for a, r in ranked.items() if all(q["id"] in r for q in qs)}
-        if s == "A":
+        if s == "A" and job.get("references", True):
             arms |= _references(qs, job["rerank_top"])
-        res["sets"][s] = out = score_arms(arms, qs, job.get("compare") or [])
+        res["sets"][s] = out = score_arms(arms, qs, pairs)
         print(f"== set {s}: {out['questions']} questions, {out['slots']} gold pages")
         for a, p in out["arms"].items():
             lo, hi = p["r@10_ci_clustered"]
@@ -364,6 +511,16 @@ def report(job_path: str) -> None:
             print(f"{pair}: r@10 {r['d']:+.3f} clustered {r['ci_clustered'][0]:+.3f} - "
                   f"{r['ci_clustered'][1]:+.3f}  question {r['ci_question'][0]:+.3f} - "
                   f"{r['ci_question'][1]:+.3f}")  # fmt: skip
+    if writers:
+        res["writers"] = writer_readout(res["sets"], writers, job["writer_base"])
+        for kind, w in res["writers"].items():
+            loo, gain = ({k: None if v is None else round(v, 3) for k, v in w[key].items()}
+                         for key in ("leave_own_out_r@10", "leave_own_out_gain_r@10"))  # fmt: skip
+            print(f"== writers, {kind}: leave-own-out r@10 {loo}, over the first stage {gain}")
+            for name, r in w["local_minus_haiku_r@10"].items():
+                print(f"{name}: {r['d']:+.3f} clustered {r['ci_clustered'][0]:+.3f} - "
+                      f"{r['ci_clustered'][1]:+.3f}  question {r['ci_question'][0]:+.3f} - "
+                      f"{r['ci_question'][1]:+.3f}")  # fmt: skip
     (d / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 
@@ -389,12 +546,20 @@ def wandb(job_path: str) -> None:
             x = c["r@10"]
             flat |= {f"{s}/diff/{pair}/r@10": x["d"], f"{s}/diff/{pair}/lo": x["ci_clustered"][0],
                      f"{s}/diff/{pair}/hi": x["ci_clustered"][1]}  # fmt: skip
+    for kind, w in (res.get("writers") or {}).items():
+        flat |= {f"writers/{kind}/{key}/{k}": v
+                 for key in ("leave_own_out_r@10", "leave_own_out_gain_r@10")
+                 for k, v in w[key].items() if v is not None}  # fmt: skip
+        for name, x in w["local_minus_haiku_r@10"].items():
+            flat |= {f"writers/{kind}/{name}/r@10": x["d"],
+                     f"writers/{kind}/{name}/lo": x["ci_clustered"][0],
+                     f"writers/{kind}/{name}/hi": x["ci_clustered"][1]}  # fmt: skip
     rid = run_id("p3-heldout", job["name"], *sorted(res["inputs_sha256"].values()))
     run = wb.init(entity=ENTITY, project="makor-search", id=rid, name=f"p3-heldout/{job['name']}",
                   group="p3-heldout", tags=["held-out", "exploratory"], resume="allow",
                   config={"job": job, "commit": cost.get("commit"), "split": "held-out",
                           "gpu_hours": cost.get("gpu_hours"), "usd": cost.get("usd"),
-                          "plan": "docs/decisions/D89.md"})  # fmt: skip
+                          "plan": job.get("plan", "docs/decisions/D89.md")})  # fmt: skip
     run.summary.update(flat)
     run.finish()
     print(f"W&B run {rid}")

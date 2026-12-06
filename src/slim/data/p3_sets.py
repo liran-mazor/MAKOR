@@ -174,13 +174,14 @@ def groups(s: str) -> None:
 
 def train(*names: str) -> None:
     """The files a training run reads (config key `set`): rows.jsonl + negs.jsonl (page image;
-    rows also hold every writer's held-out questions, so a run ranks all three), negs.jsonl +
+    rows also hold every writer's held-out questions and the analyst-derived ones, so a run
+    ranks them all), negs.jsonl +
     rerank_pages.json (rerank), groups.jsonl + embed_pages.json (text search). Questions of B
     and C get a `B:` / `C:` id prefix, as in slim.eval.p3_heldout. A mixed set (A + C + B) is
     page-image only: its writers' page text differs."""
     from slim.eval.p3_heldout import held_rows
 
-    held = held_rows()
+    held = held_rows(analyst=True)
     for name in names:
         d, parts = SETS / "train" / name, TRAIN[name]
         rows, ng, gr, rpages, epages = [], [], [], {}, {}

@@ -1,5 +1,6 @@
 """Paper 3 (D89) training configs: a LoRA on the one base and its specialist are the same run
-(data, steps, batch, seed, hyperparameters) except for the model and its own input format."""
+(data, steps, batch, seed, hyperparameters) except for the model and its own input format, and
+a run that varies one thing (question set, seed, data size) differs from its base only there."""
 
 import re
 from pathlib import Path
@@ -15,6 +16,11 @@ PAIRS = [  # one-base LoRA, specialist, format keys that may differ
     ("image-search-4b", "image-search-qwen3-vl-embedding-8b", set()),
     ("rerank-4b", "rerank-qwen3-reranker-4b", set()),
 ]
+VARIANTS = [  # a run that varies one thing, its base run, the keys that may differ
+    *[(f"{job}-set-{s}", base, {"set"}) for s in "bc"  # writer arms B and C (D92)
+      for job, base in (("text-search-4b", "text-search-4b"), ("rerank-4b", "rerank-4b"),
+                        ("image-search-4b", "image-search-4b-long"))],
+]  # fmt: skip
 
 
 def _load(name: str) -> dict:
@@ -39,3 +45,13 @@ def test_every_run_names_itself_and_pins_its_model():
         assert c["name"] == name and c["kind"] in ("embed", "rerank", "image")
         assert re.fullmatch(r"[0-9a-f]{40}", c["revision"]), name  # a run is config + commit
         re.compile(c["lora"]["target_regex"])
+
+
+@pytest.mark.parametrize(("variant", "base", "keys"), VARIANTS)
+def test_variant_differs_from_its_base_only_in_declared_keys(variant, base, keys):
+    a, b = _load(variant), _load(base)
+    assert a["name"] == variant and keys <= set(a)
+    skip = keys | {"name"}
+    assert {k: v for k, v in a.items() if k not in skip} == {
+        k: v for k, v in b.items() if k not in skip
+    }

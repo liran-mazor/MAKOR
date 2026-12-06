@@ -1,0 +1,50 @@
+# Writer study (D92, D89 program item 5; exploratory): the text-search and rerank adapters
+# trained on sets B (the 27B's questions) and C (the 27B with the GEPA v1 instructions) rank the
+# 3 held-out reports for every question set, on the 27B's page text; a rerank arm reranks its
+# own hybrid top 50 and skips its own set (never used). Arm A's rankings (heldout-writers-a,
+# heldout-a) and the page-image arms (ranked inside their training jobs) are scored alongside,
+# and `writers` gives D92's read-out: leave-own-out means and local - Haiku.
+# Run: bash runs/runpod/p3_eval.sh configs/p3/eval-heldout-writers.yaml
+name: heldout-writers
+plan: docs/decisions/D92.md
+inputs: inputs_27b        # p3_heldout inputs 27b: the 27B's context lines, every question set
+batch_tokens: 32768
+top_k: 100
+rerank_top: 50
+rerank_sets: [A, B, C, H] # the job's default; a smoke reranks a few set-A questions
+score_sets: [A, B, C, H]  # H = the 60 analyst-derived held-out questions (D88), hit@10
+references: false         # set A's other rows are scored in heldout-a
+arms:
+  - name: text-search-4b-set-b
+    config: configs/p3/text-search-4b-set-b.yaml
+    adapter: data/processed/p3/text-search-4b-set-b/adapter
+  - name: text-search-4b-set-c
+    config: configs/p3/text-search-4b-set-c.yaml
+    adapter: data/processed/p3/text-search-4b-set-c/adapter
+  - name: rerank-4b-set-b
+    config: configs/p3/rerank-4b-set-b.yaml
+    adapter: data/processed/p3/rerank-4b-set-b/adapter
+    rerank_sets: [A, C, H]
+  - name: rerank-4b-set-c
+    config: configs/p3/rerank-4b-set-c.yaml
+    adapter: data/processed/p3/rerank-4b-set-c/adapter
+    rerank_sets: [A, B, H]
+extra:                    # other jobs' rankings; a name listed twice is one arm on more questions
+  - [text-search-4b, data/processed/p3_eval/heldout-writers-a/text-search-4b/ranked.json.gz]
+  - [rerank-4b, data/processed/p3_eval/heldout-writers-a/rerank-4b/ranked.json.gz]
+  - [rerank-4b, data/processed/p3_eval/heldout-a/rerank-4b/ranked.json.gz]
+  - [image-search-4b-long-score, data/processed/vision_pilot/image-search-4b-long-score/lora/ranked.json.gz]
+  - [image-search-4b-untrained, data/processed/vision_pilot/image-search-4b-long-score/base/ranked.json.gz]
+  - [image-search-4b-set-b, data/processed/vision_pilot/image-search-4b-set-b/lora/ranked.json.gz]
+  - [image-search-4b-set-c, data/processed/vision_pilot/image-search-4b-set-c/lora/ranked.json.gz]
+hybrids:                  # the untrained first stage on each page text: how hard each set is
+  hybrid bgem3+bm25 (haiku lines): inputs_haiku
+  hybrid bgem3+bm25 (27b lines): inputs_27b
+writer_base:              # each arm's first stage: sets differ in difficulty, so the read-out
+  A: hybrid bgem3+bm25 (haiku lines)   # also gives every arm's gain over it
+  B: hybrid bgem3+bm25 (27b lines)
+  C: hybrid bgem3+bm25 (27b lines)
+writers:                  # job -> the arm trained on each writer's set
+  text search: {A: text-search-4b, B: text-search-4b-set-b, C: text-search-4b-set-c}
+  page image: {A: image-search-4b-long-score, B: image-search-4b-set-b, C: image-search-4b-set-c}
+  rerank: {A: rerank-4b, B: rerank-4b-set-b, C: rerank-4b-set-c}

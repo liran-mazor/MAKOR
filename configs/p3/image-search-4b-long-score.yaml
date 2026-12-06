@@ -1,0 +1,43 @@
+# Paper 3 writer study (D92): image-search-4b-long's saved adapter (arm A, trained on Haiku's set)
+# ranks every held-out question, with no training, so arm A has a score on the sets of B and C and
+# on the analyst questions. Only the held-out rows of the set directory are read; the untrained
+# base is ranked too (eval_base). Its set-A score must match the training run's.
+# Run: bash runs/runpod/p3_train.sh configs/p3/image-search-4b-long-score.yaml
+name: image-search-4b-long-score
+kind: image               # p3_train.sh: slim.train.vision_lora
+set: data/processed/p3_sets/train/B
+score_adapter: data/processed/vision_pilot/image-search-4b-long/adapter
+wandb_group: p3-train
+plan: docs/decisions/D89.md
+model: Qwen/Qwen3.5-4B
+revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06
+dtype: bfloat16
+attn: sdpa
+dpi: 150                  # render as slim.eval.vision_search, then smart_resize to max_pixels
+max_pixels: 1048576       # 1,024 visual tokens per page (32 px per token), train and eval
+min_pixels: 4096
+query_instruction: Retrieve relevant documents for the query.   # the card's retrieval prompt
+query_max_len: 512
+seed: 0
+batch: 8                  # questions per step, one report; + their 8 gold pages + 8 hard negatives
+hard_top: 5               # hard negative drawn from the 5 hardest of rerank_train_negs
+epochs: 4                 # D89 learning-curve diagnostic: twice the pilot recipe
+tau: 0.02
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.01
+clip: 1.0
+lora:
+  r: 32
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+ckpt_every: 50
+stop_h: 4.0               # a guard only
+eval_base: true
+eval_every: 285           # score held-out every half of the 2-pass run: 285, 570, 855, then 1,140
+eval_batch_pages: 8
+top_k: 100
+smoke_steps: 6
+smoke_questions: 8
+smoke_pages: 20
