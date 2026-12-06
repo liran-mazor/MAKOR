@@ -521,6 +521,7 @@ def report(job_path: str) -> None:
                 print(f"{name}: {r['d']:+.3f} clustered {r['ci_clustered'][0]:+.3f} - "
                       f"{r['ci_clustered'][1]:+.3f}  question {r['ci_question'][0]:+.3f} - "
                       f"{r['ci_question'][1]:+.3f}")  # fmt: skip
+    d.mkdir(parents=True, exist_ok=True)  # a job with no arms only scores other runs' rankings
     (d / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
 
 

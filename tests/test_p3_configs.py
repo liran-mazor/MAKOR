@@ -67,3 +67,20 @@ def test_the_image_curve_points_run_the_4_pass_step_count():
     for m in ("4b", "qwen3-vl-embedding-8b"):
         for n in (4, 8):
             assert _load(f"image-search-{m}-acb{n}k")["max_steps"] == 1140  # 2,234 q x 4 passes
+
+
+def test_every_scoring_job_names_runs_that_exist():
+    """A held-out scoring job (slim.eval.p3_heldout) ranks each arm with its own run's adapter."""
+    jobs = sorted(P3.glob("eval-heldout-*.yaml"))
+    assert jobs
+    for f in jobs:
+        job = yaml.safe_load(f.read_text(encoding="utf-8"))
+        names = [a["name"] for a in job["arms"]]
+        assert len(names) == len(set(names)), f.name
+        for a in job["arms"]:
+            cfg = P3.parents[1] / a["config"]
+            assert cfg.exists(), f"{f.name}: {a['config']}"
+            run = yaml.safe_load(cfg.read_text(encoding="utf-8"))["name"]
+            if "adapter" in a:  # the trained arm carries its run's name
+                assert a["adapter"] == f"data/processed/p3/{run}/adapter", f"{f.name}: {a['name']}"
+                assert a["name"] == run, f"{f.name}: {a['name']}"

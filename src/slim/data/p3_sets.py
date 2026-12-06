@@ -20,6 +20,7 @@ the trainer's own scoring class instead of vLLM on Modal and a Kaggle kernel.
     bash runs/runpod/p3_mine.sh score CFG data/processed/p3_sets/B/embed ADAPTER  # the teacher
     uv run python -m slim.data.p3_sets groups B            # -> p3_sets/B/embed/groups.jsonl
     uv run python -m slim.data.p3_sets train NAME...       # -> p3_sets/train/NAME/ (config `set`)
+    uv run python -m slim.data.p3_sets coverage            # set B's curve: questions per table page
 
 Distillation (D89 item 8): `distill_in CFG` packs the (question, page) pairs of an image run's
 schedule for the teacher, `p3_mine.sh score CFG data/processed/p3_sets/distill ADAPTER` scores
@@ -295,6 +296,41 @@ def distill_out() -> None:
           f"{np.abs(new - old).mean():.3f} logits")  # fmt: skip
 
 
+def coverage_rows(rows: list[dict], tables: set[str], points: list[int]) -> list[dict]:
+    """Per curve point (the first n questions): questions per table page, table pages cited so
+    far, and how many of the questions added since the previous point cite a page that no
+    question of the earlier points cited."""
+    seen, prev, out = set(), 0, []
+    for n in points:
+        add = rows[prev:n]
+        new = sum(any(p not in seen for p in r["positives"]) for r in add)
+        seen |= {p for r in add for p in r["positives"]}
+        out.append({"questions": n, "per_table_page": round(n / len(tables), 3),
+                    "table_pages_cited": len(seen & tables), "added": len(add),
+                    "added_citing_new_page": new})  # fmt: skip
+        prev = n
+    return out
+
+
+def coverage() -> None:
+    """D92's log for set B's text curve (D89 item 6): a table page is a page that holds
+    figures; the training reports have a fixed number of them, so past some size a new question
+    only repeats pages."""
+    import csv
+
+    tables = {r["page_id"] for r in csv.DictReader(rt.LABELS.open(encoding="utf-8"))
+              if r["kind"] == "table" and r["file"].split("_")[0] not in rt.HELD_OUT}  # fmt: skip
+    rows = [r for r in _load(SETS / "B" / "questions.jsonl") if not r["held_out"]]
+    out = coverage_rows(rows, tables, [560, 1100, 2000, 2234, 4000])
+    (SETS / "B" / "coverage.json").write_text(json.dumps(out, indent=1))
+    print(f"{len(tables)} table pages on the training reports")
+    for r in out:
+        print(f"{r['questions']:5d} questions: {r['per_table_page']:.2f} per table page, "
+              f"{r['table_pages_cited']} table pages cited, {r['added_citing_new_page']} of the "
+              f"{r['added']} added cite a new page "
+              f"({r['added_citing_new_page'] / r['added']:.0%})")  # fmt: skip
+
+
 def check_a() -> None:
     """Rebuild set A's files from set A's inputs through the repointed functions; every file
     must come out the same (the proof that B and C are mined the way A was)."""
@@ -332,4 +368,5 @@ def check_a() -> None:
 if __name__ == "__main__":
     cmds = {"prep": prep, "cands": cands, "negs": negs, "groups": groups, "train": train}
     cmds |= {"check_a": check_a, "distill_in": distill_in, "distill_out": distill_out}
+    cmds["coverage"] = coverage
     cmds[sys.argv[1]](*sys.argv[2:])

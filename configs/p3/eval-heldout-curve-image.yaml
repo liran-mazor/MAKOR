@@ -1,0 +1,24 @@
+# Data curve, page image (D89 program item 6; exploratory): the 4B LoRA and
+# Qwen3-VL-Embedding-8B at 2,234 / 4,000 / 8,000 training questions, 1,140 steps each. Every
+# run ranked the held-out reports inside its training job, so this job has no arm and no pod;
+# it scores those rankings together on set A's 504 held-out questions:
+#   uv run python -m slim.eval.p3_heldout report configs/p3/eval-heldout-curve-image.yaml
+name: heldout-curve-image
+inputs: inputs_haiku      # read only for its question list
+rerank_top: 50
+score_sets: [A]
+references: false
+arms: []
+extra:
+  - [image-search-4b-long, data/processed/vision_pilot/image-search-4b-long/lora/ranked.json.gz]
+  - [image-search-4b-acb4k, data/processed/vision_pilot/image-search-4b-acb4k/lora/ranked.json.gz]
+  - [image-search-4b-acb8k, data/processed/vision_pilot/image-search-4b-acb8k/lora/ranked.json.gz]
+  - [image-search-qwen3-vl-embedding-8b-long, data/processed/vision_pilot/image-search-qwen3-vl-embedding-8b-long/lora/ranked.json.gz]
+  - [image-search-qwen3-vl-embedding-8b-acb4k, data/processed/vision_pilot/image-search-qwen3-vl-embedding-8b-acb4k/lora/ranked.json.gz]
+  - [image-search-qwen3-vl-embedding-8b-acb8k, data/processed/vision_pilot/image-search-qwen3-vl-embedding-8b-acb8k/lora/ranked.json.gz]
+compare:                  # a - b, paired: 4B - 8B per point, then each model's 8,000 - 2,234
+  - [image-search-4b-long, image-search-qwen3-vl-embedding-8b-long]
+  - [image-search-4b-acb4k, image-search-qwen3-vl-embedding-8b-acb4k]
+  - [image-search-4b-acb8k, image-search-qwen3-vl-embedding-8b-acb8k]
+  - [image-search-4b-acb8k, image-search-4b-long]
+  - [image-search-qwen3-vl-embedding-8b-acb8k, image-search-qwen3-vl-embedding-8b-long]
