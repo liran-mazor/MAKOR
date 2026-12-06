@@ -41,7 +41,7 @@ print(c['model'], c['revision'])" "$CFG" | tr -d '\r')
   [ ! -s "$OUT/$RES.jsonl" ] || FILES="$FILES $OUT/$RES.jsonl"  # a rerun continues the file
   NAME=$(echo "makor-p3-mine-${DIR#"$P"/}-${SHARD%/*}" | tr '/_' '--')
 fi
-for f in $FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
+for f in $FILES; do [ -d "$f" ] || [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
 SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE runs/runpod/p3_mine.sh runs/runpod/pod.sh $KERNEL)" ] || echo -dirty)
 mkdir -p "$OUT"
 

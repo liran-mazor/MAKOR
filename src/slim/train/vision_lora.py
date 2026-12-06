@@ -308,6 +308,8 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
     gold = {r["id"]: set(r["positives"]) for r in rows}
     qtext = {r["id"]: r["question"] for r in rows}
     steps = schedule(items, cfg["batch"], cfg["epochs"], cfg["hard_top"], seed)
+    if cfg.get("max_steps"):  # a fixed step budget on a larger set (D89 data curve)
+        steps = steps[: cfg["max_steps"]]
     import pymupdf
 
     n_pages = {f: len(pymupdf.open(data / "pdfs" / f"{f}.pdf"))
