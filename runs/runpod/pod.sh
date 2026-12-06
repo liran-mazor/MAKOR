@@ -34,7 +34,7 @@ pod_up() {
     'imageName': '$IMAGE', 'gpuTypeIdList': '$gpus'.split(','), 'gpuCount': $count,
     'cloudType': '$cloud', 'containerDiskInGb': $disk, 'volumeInGb': 0, 'ports': '22/tcp',
     'startSsh': True, 'supportPublicIp': True, 'terminateAfter': '$deadline',
-    'minCudaVersion': '12.8',
+    'minCudaVersion': '${MIN_CUDA:-12.8}',
     'env': [{'key': 'PUBLIC_KEY', 'value': open(sys.argv[1]).read().strip()}]}}))" "$TMP/key.pub")
   out=$(gql 'mutation($i: PodFindAndDeployOnDemandInput) {
     podFindAndDeployOnDemand(input: $i) { id costPerHr machine { gpuDisplayName } } }' "$vars")
