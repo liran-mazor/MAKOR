@@ -17,6 +17,7 @@ training run.
 
     uv run python -m slim.eval.p3_heldout inputs                     # -> p3_eval/inputs/
     python -m slim.eval.p3_heldout rank JOB.yaml --data DIR --out DIR [--smoke]   # GPU job
+    python -m slim.eval.p3_heldout pairs CFG --data DIR --out FILE [--adapter DIR]  # GPU, mining
     uv run python -m slim.eval.p3_heldout report JOB.yaml
     uv run --extra track python -m slim.eval.p3_heldout wandb JOB.yaml
 
@@ -126,6 +127,59 @@ def rerank(arm, pages: dict[str, str], qs: list[dict], cands: dict, job: dict) -
             raise FloatingPointError(f"{q['id']}: non-finite scores")
         ranked[q["id"]] = top_pages(c, s, len(c))
     return ranked, {"pairs": len(pairs), "questions": len(qs)}
+
+
+def pairs(cfg_path: str, data: str, out: str, adapter: str | None = None, shard: str = "0/1",
+          limit: int = 0) -> None:  # fmt: skip
+    """Near-miss mining (slim.data.p3_sets): every (question, candidate page) pair of
+    DATA/cands.jsonl through the arm of CFG, as the raw logit(yes) - logit(no). One line per
+    question {qid, scores: [[page, logit]]}, best first, written every 64 questions; a rerun
+    skips the questions already in OUT. `shard` i/n takes every n-th question from the i-th."""
+    import torch
+    from peft import PeftModel
+
+    from slim.train import text_lora as tl
+
+    cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+    pages = json.loads((Path(data) / "pages.json").read_text(encoding="utf-8"))
+    rows = [json.loads(x) for x in (Path(data) / "cands.jsonl").open(encoding="utf-8")]
+    i, n = map(int, shard.split("/"))
+    out = Path(out)
+    done = {json.loads(x)["qid"] for x in out.open(encoding="utf-8")} if out.exists() else set()
+    rows = [r for r in rows[i::n] if r["qid"] not in done][: limit or None]
+    tok, model = tl.load_base(cfg)
+    if adapter:
+        model = PeftModel.from_pretrained(model, adapter)
+    model.eval()
+    arm = tl.Arm(cfg, tok, model)
+    cut, seen, t0 = {}, 0, time.time()
+    with out.open("a", encoding="utf-8") as f, torch.no_grad(), \
+            torch.autocast("cuda", dtype=torch.bfloat16):  # fmt: skip
+        for k in range(0, len(rows), 64):
+            block = rows[k : k + 64]
+            pr = [(r, p) for r in block for p in r["cands"]]
+            for _, p in pr:
+                if p not in cut:
+                    cut[p] = arm.cut(pages[p], cfg["max_page_tokens"])
+            texts = [tl.rerank_text(r["question"], cut[p]) for r, p in pr]
+            s = [None] * len(pr)
+            for idx in batches(_lengths(arm, texts), 32768):
+                for j, x in zip(idx, arm.yes_no([texts[j] for j in idx]).tolist(), strict=True):
+                    s[j] = x
+            if not np.isfinite(s).all():
+                raise FloatingPointError(f"non-finite scores in block {k}")
+            j = 0
+            for r in block:
+                mine = top_pages(r["cands"], s[j : j + len(r["cands"])], len(r["cands"]))
+                j += len(r["cands"])
+                f.write(json.dumps({"qid": r["qid"], "scores": mine}) + "\n")
+            f.flush()
+            seen += len(pr)
+            print(f"{min(k + 64, len(rows))}/{len(rows)} questions, {seen} pairs, "
+                  f"{seen / (time.time() - t0):.1f} pairs/s", flush=True)  # fmt: skip
+    print(f"done: {seen} pairs in {time.time() - t0:.0f} s, peak "
+          f"{torch.cuda.max_memory_allocated() / 2**30:.1f} GB, {torch.cuda.get_device_name()}",
+          flush=True)  # fmt: skip
 
 
 def rank(job_path: str, data: str, out: str, smoke: bool = False) -> None:
@@ -368,5 +422,16 @@ if __name__ == "__main__":
         ap.add_argument("--smoke", action="store_true")
         a = ap.parse_args()
         rank(a.job, a.data, a.out, a.smoke)
+    elif sys.argv[1] == "pairs":
+        ap = argparse.ArgumentParser()
+        ap.add_argument("cmd")
+        ap.add_argument("cfg")
+        ap.add_argument("--data", required=True)
+        ap.add_argument("--out", required=True)
+        ap.add_argument("--adapter")
+        ap.add_argument("--shard", default="0/1")
+        ap.add_argument("--limit", type=int, default=0)
+        a = ap.parse_args()
+        pairs(a.cfg, a.data, a.out, a.adapter, a.shard, a.limit)
     else:
         {"inputs": inputs, "report": report, "wandb": wandb}[sys.argv[1]](*sys.argv[2:])

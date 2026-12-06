@@ -24,7 +24,7 @@ models = sorted({(c['model'], c['revision']) for c in
 print(j['name'])
 print(' '.join(cfgs))
 print(' '.join(sorted({a['adapter'] for a in j['arms'] if a.get('adapter')})))
-print(' '.join(f'{m}@{r}' for m, r in models))" "$JOB" | tr -d '\r')
+print(','.join(f'{m}@{r}' for m, r in models))" "$JOB" | tr -d '\r')  # no spaces: ssh re-splits
 { read -r NAME; read -r CFGS; read -r ADAPTERS; read -r MODELS; } <<<"$META"
 OUT=$P/p3_eval/$NAME${SMOKE:+-smoke}
 FILES="$IN/pages.json $IN/questions.jsonl $IN/cands.json"
@@ -67,7 +67,7 @@ python -c "
 import fla.ops.gated_delta_rule, causal_conv1d, torch, transformers, peft
 print(torch.__version__, transformers.__version__, peft.__version__, torch.cuda.get_device_name())"
 export HF_HUB_DISABLE_XET=1  # weights first, anonymous, with a time limit and retries
-for m in $MODELS; do
+for m in ${MODELS//,/ }; do
   for t in 1 2 3; do timeout 1800 hf download "${m%@*}" --revision "${m#*@}" >/dev/null && break
     echo "weight download try $t failed ($m)"; [ "$t" = 3 ] && exit 1; done
 done
@@ -102,6 +102,9 @@ missing = [a for a in arms if not (out / a / "ranked.json.gz").exists()]
 if missing:
     print("no ranking for", missing)
     rc = rc or 2
+elif any(json.loads((out / a / "meta.json").read_text())["smoke"] != bool("${SMOKE:-}") for a in arms):
+    print("the pod ran in the other mode (smoke / full) than this launch asked for")
+    rc = rc or 3
 job = {"job": "$JOB", "commit": "$SHA", "gpu_type": "$GPUS", "usd_per_hr": $RATE,
        "gpu_hours": $HOURS, "usd": round($RATE * $HOURS, 2), "exit_code": rc,
        "data_sha256": $DATA}
