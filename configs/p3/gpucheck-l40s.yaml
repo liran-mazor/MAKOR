@@ -1,6 +1,6 @@
 # Cheaper-GPU check (D89 approved program, item 3): the image-search-4b-long recipe as a short
 # run (SMOKE=1: 60 steps, a small held-out eval before and after) on one card: L40S 48 GB.
-# The three gpucheck configs differ only in `name`; the card is picked by the launcher's GPUS/CLOUD.
+# The gpucheck configs differ only in `name`; the card is picked by the launcher's GPUS/CLOUD.
 # Compared across cards: peak memory, seconds per step x $/h, the step-0 loss and the untrained
 # page scores (same weights and batch on every card, so they should agree to bf16 rounding).
 # Run: SMOKE=1 GPUS=... CLOUD=... bash runs/runpod/p3_train.sh configs/p3/gpucheck-l40s.yaml

@@ -17,8 +17,11 @@ Qwen3-Reranker as a one-logit seq-cls model with its head trained (D52).
   page text (train_search/modal/pages.json).
 
     python -m slim.train.text_lora CFG --data DIR --out DIR [--max-steps N]   # GPU job
-OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json.
+OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json;
+`save_every: N` in the config also keeps adapter_s<step>/ every N steps (a held-out curve).
 Streams to W&B (makor-search, group p3-train): config, commit (GIT_SHA), seed, loss per step.
+`Arm` holds each arm's input format and scoring; held-out scoring (slim.eval.p3_heldout) encodes
+through it too, so a trained adapter is scored exactly as it was trained.
 """
 
 import argparse
@@ -104,6 +107,82 @@ def instruct_query(task: str, query: str) -> str:
     return f"Instruct: {task}\nQuery:{query}"
 
 
+def load_base(cfg: dict):
+    """The arm's tokenizer (right padding) and model on the GPU, before any LoRA."""
+    import torch
+    from transformers import (
+        AutoModel,
+        AutoModelForImageTextToText,
+        AutoModelForSequenceClassification,
+        AutoTokenizer,
+    )
+
+    spec, rerank = cfg.get("specialist", False), cfg["kind"] == "rerank"
+    tok = AutoTokenizer.from_pretrained(cfg["model"], revision=cfg["revision"])
+    tok.padding_side = "right"
+    auto = (AutoModelForImageTextToText if not spec
+            else AutoModelForSequenceClassification if rerank else AutoModel)  # fmt: skip
+    model = auto.from_pretrained(
+        cfg["model"], revision=cfg["revision"], dtype=getattr(torch, cfg["dtype"]),
+        attn_implementation=cfg["attn"]).to("cuda")  # fmt: skip
+    model.config.use_cache = False
+    return tok, model
+
+
+class Arm:
+    """One arm's input format and scores. `model` is `load_base`'s model, PEFT-wrapped or not."""
+
+    def __init__(self, cfg: dict, tok, model):
+        from peft import PeftModel
+
+        self.cfg, self.tok = cfg, tok
+        self.spec = cfg.get("specialist", False)
+        # the transformers model, with the LoRA layers inside when PEFT wraps it
+        self.base = model.base_model.model if isinstance(model, PeftModel) else model
+        self.enc = self.base if self.spec else self.base.model  # under the generation head
+        if not self.spec:
+            self.lm_w = self.base.get_output_embeddings().weight
+            self.yes, self.no = tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no")
+
+    def cut(self, text: str, n: int) -> str:
+        ids = self.tok(text, add_special_tokens=False)["input_ids"]
+        return text if len(ids) <= n else self.tok.decode(ids[:n])
+
+    def chat(self, instr: str, text: str) -> str:
+        conv = [{"role": "system", "content": [{"type": "text", "text": instr}]},
+                {"role": "user", "content": [{"type": "text", "text": text}]}]  # fmt: skip
+        return self.tok.apply_chat_template(conv, tokenize=False, add_generation_prompt=False) + GEN
+
+    def queries(self, qs: list[str]) -> list[str]:
+        qs = [self.cut(q, self.cfg["max_query_tokens"]) for q in qs]
+        if self.spec:
+            return [instruct_query(self.cfg["query_instruction"], x) for x in qs]
+        return [self.chat(self.cfg["query_instruction"], x) for x in qs]
+
+    def pages(self, ps: list[str]) -> list[str]:
+        ps = [self.cut(p, self.cfg["max_page_tokens"]) for p in ps]
+        return ps if self.spec else [self.chat(self.cfg["page_instruction"], x) for x in ps]
+
+    def pair(self, query: str, page: str) -> str:
+        return rerank_text(query, self.cut(page, self.cfg["max_page_tokens"]))
+
+    def toks(self, texts: list[str]):  # a specialist's tokenizer adds its own end token
+        return self.tok(texts, padding=True, return_tensors="pt",
+                        add_special_tokens=self.spec).to("cuda")  # fmt: skip
+
+    def last_hidden(self, texts: list[str]):
+        import torch
+
+        x = self.toks(texts)
+        h = self.enc(**x).last_hidden_state
+        return h[torch.arange(len(h), device=h.device), x["attention_mask"].sum(1) - 1]
+
+    def yes_no(self, texts: list[str]):  # logit(yes) - logit(no) per text
+        if self.spec:  # the seq-cls head is that one logit
+            return self.base(**self.toks(texts)).logits.float().view(-1)
+        return self.last_hidden(texts).float() @ (self.lm_w[self.yes] - self.lm_w[self.no]).float()
+
+
 # ---------------------------------------------------------------- training (GPU)
 
 
@@ -113,12 +192,6 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
     import torch.nn.functional as F
     import transformers
     from peft import LoraConfig, get_peft_model
-    from transformers import (
-        AutoModel,
-        AutoModelForImageTextToText,
-        AutoModelForSequenceClassification,
-        AutoTokenizer,
-    )
 
     import wandb
 
@@ -137,17 +210,7 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
     if max_steps:
         steps = steps[:max_steps]
     spec, rerank = cfg.get("specialist", False), cfg["kind"] == "rerank"
-    tok = AutoTokenizer.from_pretrained(cfg["model"], revision=cfg["revision"])
-    tok.padding_side = "right"
-    auto = (AutoModelForImageTextToText if not spec
-            else AutoModelForSequenceClassification if rerank else AutoModel)  # fmt: skip
-    model = auto.from_pretrained(
-        cfg["model"], revision=cfg["revision"], dtype=getattr(torch, cfg["dtype"]),
-        attn_implementation=cfg["attn"]).to("cuda")  # fmt: skip
-    model.config.use_cache = False
-    if not spec:
-        lm_w = model.get_output_embeddings().weight
-        yes, no = tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no")
+    tok, model = load_base(cfg)
     lc = cfg["lora"]
     lora = LoraConfig(r=lc["r"], lora_alpha=lc["alpha"], lora_dropout=lc["dropout"],
                       target_modules=lc["target_regex"],
@@ -158,8 +221,7 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
     model.enable_input_require_grads()
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=cfg["lr"], weight_decay=cfg["weight_decay"])
-    base = model.base_model.model  # the transformers model with LoRA layers inside
-    enc = base if spec else base.model  # one base: the model under the generation head
+    arm = Arm(cfg, tok, model)
     sha = git_sha()
     name = cfg["name"] + ("-smoke" if max_steps else "")
     versions = {"torch": torch.__version__, "transformers": transformers.__version__,
@@ -170,28 +232,6 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
         config=cfg | {"commit": sha, "smoke": bool(max_steps), "steps_total": total,
                       "groups": len(groups), "trainable_params": n_lora,
                       "gpu": torch.cuda.get_device_name(), "versions": versions})  # fmt: skip
-
-    def cut(text: str, n: int) -> str:
-        ids = tok(text, add_special_tokens=False)["input_ids"]
-        return text if len(ids) <= n else tok.decode(ids[:n])
-
-    def chat(instr: str, text: str) -> str:
-        conv = [{"role": "system", "content": [{"type": "text", "text": instr}]},
-                {"role": "user", "content": [{"type": "text", "text": text}]}]  # fmt: skip
-        return tok.apply_chat_template(conv, tokenize=False, add_generation_prompt=False) + GEN
-
-    def toks(texts: list[str]):  # a specialist's tokenizer adds its own end token
-        return tok(texts, padding=True, return_tensors="pt", add_special_tokens=spec).to("cuda")
-
-    def last_hidden(texts: list[str]):
-        x = toks(texts)
-        h = enc(**x).last_hidden_state
-        return h[torch.arange(len(h), device=h.device), x["attention_mask"].sum(1) - 1]
-
-    def yes_no(texts: list[str]):  # logit(yes) - logit(no) per text
-        if spec:  # the seq-cls head is that one logit
-            return base(**toks(texts)).logits.float().view(-1)
-        return last_hidden(texts).float() @ (lm_w[yes] - lm_w[no]).float()
 
     hist = []
     model.train()
@@ -205,15 +245,10 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
             if cfg["kind"] == "embed":
                 negs = [n for g in batch for n in sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
                 plist = [g["pos"] for g in batch] + negs
-                qs = [cut(g["query"], cfg["max_query_tokens"]) for g in batch]
-                ps = [cut(pages[p], cfg["max_page_tokens"]) for p in plist]
-                if spec:
-                    qs = [instruct_query(cfg["query_instruction"], x) for x in qs]
-                else:
-                    qs = [chat(cfg["query_instruction"], x) for x in qs]
-                    ps = [chat(cfg["page_instruction"], x) for x in ps]
-                q = F.normalize(last_hidden(qs).float(), dim=-1)
-                d = F.normalize(last_hidden(ps).float(), dim=-1)
+                qs = arm.queries([g["query"] for g in batch])
+                ps = arm.pages([pages[p] for p in plist])
+                q = F.normalize(arm.last_hidden(qs).float(), dim=-1)
+                d = F.normalize(arm.last_hidden(ps).float(), dim=-1)
                 loss = info_nce(q, d, embed_mask(batch, plist), cfg["tau"])
                 n_items = len(plist)
                 loss.backward()
@@ -221,8 +256,7 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
                 tot = 0.0
                 for g in batch:
                     pids = [g["pos"], *sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
-                    s = yes_no([rerank_text(g["query"], cut(pages[p], cfg["max_page_tokens"]))
-                                for p in pids])  # fmt: skip
+                    s = arm.yes_no([arm.pair(g["query"], pages[p]) for p in pids])
                     lg = F.cross_entropy(s.view(1, -1), torch.zeros(1, dtype=torch.long,
                                                                     device=s.device))  # fmt: skip
                     (lg / len(batch)).backward()
@@ -236,6 +270,9 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
               flush=True)  # fmt: skip
         wb.log({"train/loss": hist[-1]["loss"], "train/grad_norm": gn,
                 "train/lr": hist[-1]["lr"], "train/sec": hist[-1]["s"]}, step=step)  # fmt: skip
+        every = cfg.get("save_every")  # adapters along the run, for a held-out curve
+        if every and (step + 1) % every == 0 and step + 1 < total and not max_steps:
+            model.save_pretrained(out / f"adapter_s{step + 1}")
     model.save_pretrained(out / "adapter")
     (out / "history.json").write_text(json.dumps(hist))
     wall = time.time() - T0
