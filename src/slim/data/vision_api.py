@@ -134,7 +134,7 @@ def collect(split: str) -> None:
     d = DIRS[split]
     state = d / "batches.json"
     client = anthropic.Anthropic()
-    ok = bad = tin = tout = 0
+    ok = empty = bad = tin = tout = 0
     for b in json.loads(state.read_text()):
         while (s := client.messages.batches.retrieve(b["id"])).processing_status != "ended":
             print(f"{b['id']} {s.processing_status}: {s.request_counts.processing} left",
@@ -154,16 +154,17 @@ def collect(split: str) -> None:
                 log.write(json.dumps(row) + "\n")
                 tin += m.usage.input_tokens  # a failed page is billed too
                 tout += m.usage.output_tokens
-                if m.stop_reason != "end_turn" or not text:
+                if m.stop_reason != "end_turn":
                     bad += 1
                     print(f"{res.custom_id}: stop={m.stop_reason}")
                     continue
                 ok += 1
+                empty += not text  # nothing to read (a blank divider page): an empty file
                 (d / f"{res.custom_id}.md").write_text(text + "\n", encoding="utf-8")
     state.unlink()
     usd = tin / 1e6 * USD_PER_MTOK[0] + tout / 1e6 * USD_PER_MTOK[1]
-    print(f"ok {ok}, failed {bad} (rerun submit to retry), tokens in {tin:,} out {tout:,}, "
-          f"${usd:.2f}")  # fmt: skip
+    print(f"ok {ok} ({empty} with no text), failed {bad} (rerun submit to retry), "
+          f"tokens in {tin:,} out {tout:,}, ${usd:.2f}")  # fmt: skip
 
 
 def wandb() -> None:
@@ -187,7 +188,7 @@ def wandb() -> None:
         flat |= {f"dev/{name}/{k}": sum(r[k] == "1" for r in rows)
                  for k in ("found", "label", "cell")}  # fmt: skip
         flat[f"dev/{name}/cells"] = len(rows)
-    rid = run_id("p3-vision-api", MODEL, str(flat["train/pages"]))
+    rid = run_id("p3-vision-api", MODEL)  # one run, updated as pages are read
     run = wb.init(entity=ENTITY, project="makor-search", id=rid, name="p3-vision-api",
                   group="p3-data", tags=["exploratory", "vision"], resume="allow",
                   config={"model": MODEL, "max_tokens": MAX_TOKENS, "dpi": DPI, "zoom": ZOOM,

@@ -10,6 +10,8 @@
 # Run: bash runs/runpod/p3_train.sh configs/p3/text-search-4b.yaml
 #   env: GPUS, CLOUD (SECURE), MAX_H (6), SMOKE=1 (6 steps and, for image, a small eval; out
 #        <name>-smoke). A full run needs its code committed: a run is config + commit.
+# A config with `set: DIR` trains on another question set's files (slim.data.p3_sets train)
+# instead of set A's.
 # Needs RUNPOD_API_KEY and WANDB_API_KEY in .env.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,14 +22,21 @@ P=data/processed
 META=$(uv run python -c "
 import sys, yaml
 c = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
-print(c['name'], c['kind'], c['model'], c['revision'])" "$CFG" | tr -d '\r')
-read -r NAME KIND MODEL REV <<<"$META"
-case "$KIND" in  # every data file the run reads
-  embed)  FILES="$P/embed_train/groups.jsonl $P/embed_train/pages.json"; OUT=$P/p3/$NAME ;;
-  rerank) FILES="$P/rerank_train_negs.jsonl $P/train_search/modal/pages.json"; OUT=$P/p3/$NAME ;;
-  image)  FILES="$P/rerank_train_v2.jsonl $P/rerank_train_negs.jsonl $(python -c "
+print(c['name'], c['kind'], c['model'], c['revision'], c.get('set', '-'))" "$CFG" | tr -d '\r')
+read -r NAME KIND MODEL REV SET <<<"$META"
+if [ "$SET" = - ]; then  # set A
+  ROWS=$P/rerank_train_v2.jsonl NEGS=$P/rerank_train_negs.jsonl
+  RPAGES=$P/train_search/modal/pages.json GRP=$P/embed_train/groups.jsonl EPAGES=$P/embed_train/pages.json
+else
+  ROWS=$SET/rows.jsonl NEGS=$SET/negs.jsonl
+  RPAGES=$SET/rerank_pages.json GRP=$SET/groups.jsonl EPAGES=$SET/embed_pages.json
+fi
+case "$KIND" in  # the run's two data files (F1, F2) and every file it reads
+  embed)  F1=$GRP F2=$EPAGES FILES="$F1 $F2"; OUT=$P/p3/$NAME ;;
+  rerank) F1=$NEGS F2=$RPAGES FILES="$F1 $F2"; OUT=$P/p3/$NAME ;;
+  image)  F1=$ROWS F2=$NEGS FILES="$F1 $F2 $(python -c "
 import json
-rows = [json.loads(x) for x in open('$P/rerank_train_v2.jsonl', encoding='utf-8')]
+rows = [json.loads(x) for x in open('$ROWS', encoding='utf-8')]
 print(' '.join(sorted({'data/raw/' + r['filing'] + '.pdf' for r in rows})))" | tr -d '\r')"
           OUT=$P/vision_pilot/$NAME ;;
   *) echo "unknown kind '$KIND' in $CFG"; exit 1 ;;
@@ -55,17 +64,16 @@ tar czf - src/slim/__init__.py src/slim/train "$CFG" $FILES |
 [ "$KIND" = image ] ||  # only text_lora logs from the pod
   grep -E '^WANDB_API_KEY=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app/.env"
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
-"${SSH[@]}" bash -s -- "$CFG" "$KIND" "$MODEL" "$REV" "$SHA" "${SMOKE:+smoke}" <<'EOF'
+"${SSH[@]}" bash -s -- "$CFG" "$KIND" "$MODEL" "$REV" "$SHA" "$F1" "$F2" "${SMOKE:+smoke}" <<'EOF'
 set -euo pipefail
-CFG=$1 KIND=$2 MODEL=$3 REV=$4 SHA=$5 SMOKE=${6:-}  # last: ssh drops an empty argument
-P=data/processed
+CFG=$1 KIND=$2 MODEL=$3 REV=$4 SHA=$5 F1=$6 F2=$7 SMOKE=${8:-}  # last: ssh drops an empty argument
 cd /app
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 mkdir -p /data /out
 case "$KIND" in  # the directory layout each trainer reads
-  embed)  cp $P/embed_train/groups.jsonl $P/embed_train/pages.json /data/ ;;
-  rerank) cp $P/rerank_train_negs.jsonl $P/train_search/modal/pages.json /data/ ;;
-  image)  cp $P/rerank_train_v2.jsonl /data/rows.jsonl; cp $P/rerank_train_negs.jsonl /data/negs.jsonl
+  embed)  cp "$F1" /data/groups.jsonl; cp "$F2" /data/pages.json ;;
+  rerank) cp "$F1" /data/rerank_train_negs.jsonl; cp "$F2" /data/pages.json ;;
+  image)  cp "$F1" /data/rows.jsonl; cp "$F2" /data/negs.jsonl
           mkdir -p /data/pdfs && mv data/raw/*.pdf /data/pdfs/ ;;
 esac
 pip install -q uv 2>&1 | tail -1
