@@ -20,6 +20,10 @@ VARIANTS = [  # a run that varies one thing, its base run, the keys that may dif
     *[(f"{job}-set-{s}", base, {"set"}) for s in "bc"  # writer arms B and C (D92)
       for job, base in (("text-search-4b", "text-search-4b"), ("rerank-4b", "rerank-4b"),
                         ("image-search-4b", "image-search-4b-long"))],
+    *[(f"image-search-{m}-acb{n}k", f"image-search-{m}-long", {"set", "epochs", "max_steps"})
+      for m in ("4b", "qwen3-vl-embedding-8b") for n in (4, 8)],  # data curve, equal steps (D89)
+    *[(f"text-search-4b-b{n}", "text-search-4b", {"set"}) for n in (560, 1100, 2000, 4000)],
+    ("text-search-4b-b4000-1pass", "text-search-4b", {"set", "epochs"}),
 ]  # fmt: skip
 
 
@@ -55,3 +59,9 @@ def test_variant_differs_from_its_base_only_in_declared_keys(variant, base, keys
     assert {k: v for k, v in a.items() if k not in skip} == {
         k: v for k, v in b.items() if k not in skip
     }
+
+
+def test_the_image_curve_points_run_the_4_pass_step_count():
+    for m in ("4b", "qwen3-vl-embedding-8b"):
+        for n in (4, 8):
+            assert _load(f"image-search-{m}-acb{n}k")["max_steps"] == 1140  # 2,234 q x 4 passes

@@ -1,0 +1,31 @@
+# Paper 3 data curve on the on-prem writer (D92, D89 program item 6): text-search-4b's recipe
+# on the first 2000 questions of set B (nested; teacher = arm B's rerank LoRA for every point).
+# Run: bash runs/runpod/p3_train.sh configs/p3/text-search-4b-b2000.yaml
+name: text-search-4b-b2000
+kind: embed
+set: data/processed/p3_sets/train/B_2000
+model: Qwen/Qwen3.5-4B
+revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06
+dtype: bfloat16
+attn: sdpa
+groups_file: groups.jsonl
+pages_file: pages.json
+query_instruction: Retrieve relevant documents for the query.   # as the vision pilot
+page_instruction: "Represent the user's input."                 # as the vision pilot's pages
+max_query_tokens: 128     # paper 2's embedder setting
+max_page_tokens: 2048
+per_step: 8               # questions per step (no two groups of one question)
+negs: 1                   # hard negatives per question, drawn from the first neg_pool
+neg_pool: 15
+epochs: 2
+tau: 0.02
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.01
+clip: 1.0
+seed: 0
+lora:                     # same targets and rank as the page-image LoRA (one max_lora_rank in vLLM)
+  r: 32
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'
