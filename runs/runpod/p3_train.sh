@@ -24,8 +24,9 @@ META=$(uv run python -c "
 import sys, yaml
 c = yaml.safe_load(open(sys.argv[1], encoding='utf-8'))
 print(c['name'], c['kind'], c['model'], c['revision'], c.get('set', '-'),
-      c.get('score_adapter', '-'))" "$CFG" | tr -d '\r')
-read -r NAME KIND MODEL REV SET ADAPTER <<<"$META"
+      c.get('score_adapter', '-'), (c.get('distill') or {}).get('teacher', '-'))" "$CFG" |
+  tr -d '\r')
+read -r NAME KIND MODEL REV SET ADAPTER TEACHER <<<"$META"
 if [ "$SET" = - ]; then  # set A
   ROWS=$P/rerank_train_v2.jsonl NEGS=$P/rerank_train_negs.jsonl
   RPAGES=$P/train_search/modal/pages.json GRP=$P/embed_train/groups.jsonl EPAGES=$P/embed_train/pages.json
@@ -45,6 +46,7 @@ print(' '.join(sorted({'data/raw/' + r['filing'] + '.pdf' for r in rows})))" | t
 esac
 [ "$ADAPTER" = - ] ||  # an image config that only scores a trained adapter (`score_adapter`)
   FILES="$FILES $ADAPTER/adapter_config.json $ADAPTER/adapter_model.safetensors"
+[ "$TEACHER" = - ] || FILES="$FILES $TEACHER"  # an image config with `distill`: the teacher's scores
 OUT=$OUT${SMOKE:+-smoke}
 for f in $FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
 [ ! -e "$OUT/meta.json" ] || { echo "$OUT already holds a run: move it first"; exit 1; }
@@ -68,9 +70,11 @@ tar czf - src/slim/__init__.py src/slim/train "$CFG" $FILES |
 [ "$KIND" = image ] ||  # only text_lora logs from the pod
   grep -E '^WANDB_API_KEY=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app/.env"
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
-"${SSH[@]}" bash -s -- "$CFG" "$KIND" "$MODEL" "$REV" "$SHA" "$F1" "$F2" "${SMOKE:+smoke}" <<'EOF'
+"${SSH[@]}" bash -s -- "$CFG" "$KIND" "$MODEL" "$REV" "$SHA" "$F1" "$F2" "$TEACHER" \
+  "${SMOKE:+smoke}" <<'EOF'
 set -euo pipefail
-CFG=$1 KIND=$2 MODEL=$3 REV=$4 SHA=$5 F1=$6 F2=$7 SMOKE=${8:-}  # last: ssh drops an empty argument
+CFG=$1 KIND=$2 MODEL=$3 REV=$4 SHA=$5 F1=$6 F2=$7 TEACHER=$8
+SMOKE=${9:-}  # last: ssh drops an empty argument
 cd /app
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 mkdir -p /data /out
@@ -78,6 +82,7 @@ case "$KIND" in  # the directory layout each trainer reads
   embed)  cp "$F1" /data/groups.jsonl; cp "$F2" /data/pages.json ;;
   rerank) cp "$F1" /data/rerank_train_negs.jsonl; cp "$F2" /data/pages.json ;;
   image)  cp "$F1" /data/rows.jsonl; cp "$F2" /data/negs.jsonl
+          [ "$TEACHER" = - ] || cp "$TEACHER" /data/teacher.jsonl
           mkdir -p /data/pdfs && mv data/raw/*.pdf /data/pdfs/ ;;
 esac
 pip install -q uv 2>&1 | tail -1

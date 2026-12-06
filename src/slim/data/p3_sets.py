@@ -21,6 +21,10 @@ the trainer's own scoring class instead of vLLM on Modal and a Kaggle kernel.
     uv run python -m slim.data.p3_sets groups B            # -> p3_sets/B/embed/groups.jsonl
     uv run python -m slim.data.p3_sets train NAME...       # -> p3_sets/train/NAME/ (config `set`)
 
+Distillation (D89 item 8): `distill_in CFG` packs the (question, page) pairs of an image run's
+schedule for the teacher, `p3_mine.sh score CFG data/processed/p3_sets/distill ADAPTER` scores
+them, `distill_out` merges the shards into the teacher.jsonl a `distill` config trains with.
+
 A set's directory mirrors set A's layout (questions.jsonl = rerank_train_v2, search/ =
 train_search, negs.jsonl = rerank_train_negs, embed/ = embed_train). The pod's scores are raw
 logits, one scores_<shard>.jsonl per pod (slim.eval.p3_heldout pairs).
@@ -223,6 +227,74 @@ def train(*names: str) -> None:
               f"{len(ng)} negative groups, {len(gr)} embedder groups")  # fmt: skip
 
 
+def distill_in(cfg_path: str) -> None:
+    """Every (question, page) pair an image run's schedule holds (set A), packed for the teacher
+    (D89 item 8) in the scoring pod's format -> p3_sets/distill/{cands.jsonl,pages.json}. The
+    page text is the text the reranker was trained on; chart and image-only pages get the
+    Sonnet text (slim.data.vision_api) appended, as on dev."""
+    import csv
+
+    import yaml
+
+    from slim.train import vision_lora as vl
+
+    cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+    assert "set" not in cfg, "the distillation runs train on set A"
+    rows = _load(A["OUT"])
+    steps = vl.schedule(vl.train_items(rows, _load(A["NEGS"])), cfg["batch"], cfg["epochs"],
+                        cfg["hard_top"], cfg["seed"])  # fmt: skip
+    pairs = vl.schedule_pairs(steps[: cfg.get("max_steps")], {r["id"]: set(r["positives"])
+                                                              for r in rows})  # fmt: skip
+    text = rt._search_text()
+    kind = {r["page_id"]: r["kind"] for r in csv.DictReader(rt.LABELS.open(encoding="utf-8"))}
+    pages, read, missing = {}, 0, []
+    for p in sorted({p for ps in pairs.values() for p in ps}):
+        pages[p] = text[p]
+        if kind[p] in ("chart", "image-only"):
+            md = PROC / "train_vision" / "md" / f"{p}.md"
+            if not md.exists():
+                missing.append(p)
+            elif md.read_text(encoding="utf-8").strip():
+                pages[p] += "\n\n" + md.read_text(encoding="utf-8").strip()
+                read += 1
+    if missing:
+        sys.exit(f"{len(missing)} chart pages of the schedule have no Sonnet text yet "
+                 f"(slim.data.vision_api): {missing[:5]}")  # fmt: skip
+    q = {r["id"]: r["question"] for r in rows}
+    d = SETS / "distill"
+    _dump(d / "cands.jsonl", [{"qid": k, "question": q[k], "cands": v} for k, v in pairs.items()])
+    (d / "pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+    print(f"{d}: {len(pairs)} questions, {sum(map(len, pairs.values()))} pairs, {len(pages)} "
+          f"pages, {read} with Sonnet text")  # fmt: skip
+
+
+def distill_out() -> None:
+    """The teacher's shards (p3_sets/distill/teacher/scores_*.jsonl) -> teacher.jsonl, every
+    pair present; and how the scores compare with the ones the same reranker gave paper 2's
+    embedder pools (embed_train/teacher_scores) on the pairs both hold."""
+    d = SETS / "distill"
+    want = {r["qid"]: set(r["cands"]) for r in _load(d / "cands.jsonl")}
+    out = {}
+    for f in sorted((d / "teacher").glob("scores_*.jsonl")):
+        for r in _load(f):
+            assert {p for p, _ in r["scores"]} == want[r["qid"]], r["qid"]
+            out[r["qid"]] = r
+    assert set(out) == set(want), f"{len(want) - len(out)} questions unscored"
+    _dump(d / "teacher.jsonl", [out[k] for k in want])
+    new, old = [], []
+    for f in sorted((A["DIR"] / "teacher_scores").glob("scores_*.jsonl")):
+        for r in _load(f):
+            mine = dict(out[r["qid"]]["scores"]) if r["qid"] in out else {}
+            for p, x in r["scores"]:
+                if p in mine:
+                    new.append(mine[p])
+                    old.append(x)
+    new, old = np.array(new), np.array(old)
+    print(f"{d / 'teacher.jsonl'}: {len(out)} questions; {len(new)} pairs shared with paper 2's "
+          f"teacher scores: Pearson {np.corrcoef(new, old)[0, 1]:.4f}, mean |diff| "
+          f"{np.abs(new - old).mean():.3f} logits")  # fmt: skip
+
+
 def check_a() -> None:
     """Rebuild set A's files from set A's inputs through the repointed functions; every file
     must come out the same (the proof that B and C are mined the way A was)."""
@@ -259,5 +331,5 @@ def check_a() -> None:
 
 if __name__ == "__main__":
     cmds = {"prep": prep, "cands": cands, "negs": negs, "groups": groups, "train": train}
-    cmds["check_a"] = check_a
+    cmds |= {"check_a": check_a, "distill_in": distill_in, "distill_out": distill_out}
     cmds[sys.argv[1]](*sys.argv[2:])

@@ -14,7 +14,9 @@ The held-out reports are ranked before (step 0) and after training, in the
 DIR holds rows.jsonl (rerank_train_v2 rows), negs.jsonl (rerank_train_negs) and pdfs/*.pdf.
 OUT gets base/ and lora/ (ranked.json.gz), ckpt/ (resume), adapter/, meta.json, history.json.
 A config with `score_adapter: DIR` trains nothing: that saved adapter ranks the run's held-out
-rows (a trained arm scored on other question sets, D92).
+rows (a trained arm scored on other question sets, D92). A config with `distill` adds the KL
+to a reranker's scores over each batch's pages (D89 item 8); DIR then also holds teacher.jsonl,
+one line per question {qid, scores: [[page, logit]]} (slim.data.p3_sets distill_in / distill_out).
 """
 
 import argparse
@@ -112,6 +114,28 @@ def info_nce(q, d, mask, tau: float):
     s = (q @ d.T) / tau
     s = s.masked_fill(torch.as_tensor(mask, device=s.device), float("-inf"))
     return F.cross_entropy(s.float(), torch.arange(len(q), device=s.device))
+
+
+def distill_kl(q, d, teacher, tau: float, temperature: float):
+    """KL(teacher || student) over the batch's pages (D89 item 8): the softmax of a reranker's
+    logits (questions x pages) / temperature against the student's softmax of cosine / tau.
+    Nothing is masked: the teacher scores a question's other gold pages itself."""
+    import torch.nn.functional as F
+
+    logp = F.log_softmax(((q @ d.T) / tau).float(), dim=-1)
+    p = F.softmax(teacher.float() / temperature, dim=-1)
+    return F.kl_div(logp, p, reduction="batchmean")
+
+
+def schedule_pairs(steps: list[list], gold: dict[str, set]) -> dict[str, list[str]]:
+    """The pages each question meets in its batches, in first-seen order: every (question,
+    page) pair a teacher has to score for a run's distillation."""
+    out = defaultdict(dict)
+    for b in steps:
+        pages, _ = batch_pages(b, gold)
+        for qid, _, _ in b:
+            out[qid].update(dict.fromkeys(pages))
+    return {q: list(p) for q, p in out.items()}
 
 
 def lr_at(step: int, total: int, lr: float, warmup: float) -> float:
@@ -325,6 +349,16 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
         held = [q for q in held if q["filing"] == f0][: cfg["smoke_questions"]]
         g = {page_num(p) for q in held for p in q["positives"]}
         eval_pages = {f0: sorted(g | set(range(1, cfg["smoke_pages"] + 1)))}
+    teach = None
+    if cfg.get("distill"):  # a reranker's logit for every (question, page) of the schedule
+        teach = {}
+        for x in (data / "teacher.jsonl").open(encoding="utf-8"):
+            r = json.loads(x)
+            teach[r["qid"]] = dict(r["scores"])
+        miss = sum(p not in teach.get(q, {})
+                   for q, ps in schedule_pairs(steps, gold).items() for p in ps)  # fmt: skip
+        if miss:
+            raise ValueError(f"{miss} (question, page) pairs of the schedule have no teacher score")
     need = defaultdict(set)
     for b in steps:
         for _, pos, neg in b:
@@ -392,6 +426,12 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
             q = enc.encode(enc.inputs(questions=[qtext[qid] for qid, _, _ in b]), model)
             d = enc.encode(enc.inputs(pages=pages), model)
             loss = info_nce(q, d, mask, cfg["tau"])
+            kl = None
+            if teach:
+                ts = torch.tensor([[teach[qid][p] for p in pages] for qid, _, _ in b],
+                                  device=q.device)  # fmt: skip
+                kl = distill_kl(q, d, ts, cfg["tau"], cfg["distill"]["temperature"])
+                loss = loss + cfg["distill"]["weight"] * kl
         ok = bool(torch.isfinite(loss))
         opt.zero_grad(set_to_none=True)
         if ok:
@@ -407,6 +447,8 @@ def run(cfg_path: str, data: str, out: str, smoke: bool = False) -> None:
         hist.append({"step": step, "loss": float(loss) if ok else None, "gn": gn,
                      "lr": opt.param_groups[0]["lr"], "skipped": bool(skipped),
                      "s": round(time.time() - t, 2), "pages": len(pages)})  # fmt: skip
+        if kl is not None and ok:
+            hist[-1]["kl"] = float(kl)  # the distillation part of the loss
         if step % 10 == 0 or step == total - 1:
             print(json.dumps(hist[-1]), f"mem {torch.cuda.max_memory_allocated() / 2**30:.1f}G",
                   flush=True)  # fmt: skip

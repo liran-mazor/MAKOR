@@ -1,6 +1,13 @@
 import numpy as np
 
-from slim.train.vision_lora import batch_pages, lr_at, schedule, smart_resize, train_items
+from slim.train.vision_lora import (
+    batch_pages,
+    lr_at,
+    schedule,
+    schedule_pairs,
+    smart_resize,
+    train_items,
+)
 
 ROWS = [
     {
@@ -73,3 +80,29 @@ def test_patch_embed_matmul_equals_conv3d():
     ref = pe(x)
     patch_embed_as_matmul(pe)
     assert torch.allclose(pe(x), ref, atol=1e-5)
+
+
+def test_schedule_pairs_hold_every_page_a_question_meets():
+    items = train_items(ROWS, NEGS)
+    steps = schedule(items, 2, 2, 5, 0)
+    gold = {r["id"]: set(r["positives"]) for r in ROWS}
+    pairs = schedule_pairs(steps, gold)
+    assert set(pairs) == {qid for b in steps for qid, _, _ in b}
+    for b in steps:
+        pages, _ = batch_pages(b, gold)
+        for qid, _, _ in b:
+            assert set(pages) <= set(pairs[qid])
+    assert all(len(v) == len(set(v)) for v in pairs.values())
+
+
+def test_distill_kl_is_zero_when_the_student_matches_the_teacher():
+    import torch
+
+    from slim.train.vision_lora import distill_kl
+
+    q = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    d = torch.tensor([[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]])
+    same = (q @ d.T) / 0.5 * 2.0  # teacher logits / temperature 2 = student cosine / tau 0.5
+    assert float(distill_kl(q, d, same, 0.5, 2.0)) < 1e-6
+    other = torch.tensor([[0.0, 5.0, 0.0], [5.0, 0.0, 0.0]])  # the teacher prefers other pages
+    assert float(distill_kl(q, d, other, 0.5, 2.0)) > 0.5

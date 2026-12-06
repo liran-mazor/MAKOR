@@ -24,6 +24,8 @@ VARIANTS = [  # a run that varies one thing, its base run, the keys that may dif
       for m in ("4b", "qwen3-vl-embedding-8b") for n in (4, 8)],  # data curve, equal steps (D89)
     *[(f"text-search-4b-b{n}", "text-search-4b", {"set"}) for n in (560, 1100, 2000, 4000)],
     ("text-search-4b-b4000-1pass", "text-search-4b", {"set", "epochs"}),
+    *[(f"image-search-{m}-distill", f"image-search-{m}-long", {"distill"})  # D89 item 8
+      for m in ("4b", "qwen3-vl-embedding-2b", "qwen3-vl-embedding-8b")],
 ]  # fmt: skip
 
 

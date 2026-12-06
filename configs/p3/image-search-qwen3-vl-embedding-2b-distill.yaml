@@ -1,0 +1,41 @@
+# Paper 3 distillation (D89 program item 8): image-search-qwen3-vl-embedding-2b-long's run (same batches) with one
+# added loss term, the KL to MAKOR-Rerank's scores over each step's pages (weight 1, teacher
+# temperature 2, as paper 2's D65 run b). Teacher scores: slim.data.p3_sets distill_in / distill_out.
+# Run: bash runs/runpod/p3_train.sh configs/p3/image-search-qwen3-vl-embedding-2b-distill.yaml
+name: image-search-qwen3-vl-embedding-2b-distill
+kind: image               # p3_train.sh: slim.train.vision_lora
+distill: {teacher: data/processed/p3_sets/distill/teacher.jsonl, weight: 1.0, temperature: 2.0}
+wandb_group: p3-train
+plan: docs/decisions/D89.md
+model: Qwen/Qwen3-VL-Embedding-2B
+revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda   # main on 2026-12-06
+dtype: bfloat16
+attn: sdpa
+dpi: 150                  # render as slim.eval.vision_search, then smart_resize to max_pixels
+max_pixels: 1048576       # 1,024 visual tokens per page (32 px per token), train and eval
+min_pixels: 4096
+query_instruction: Retrieve relevant documents for the query.   # the card's retrieval prompt
+query_max_len: 512
+seed: 0
+batch: 8                  # questions per step, one report; + their 8 gold pages + 8 hard negatives
+hard_top: 5               # hard negative drawn from the 5 hardest of rerank_train_negs
+epochs: 4                 # D89: all three image runs at 4 passes
+tau: 0.02
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.01
+clip: 1.0
+lora:
+  r: 32
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+ckpt_every: 50
+stop_h: 5.0               # a guard only
+eval_base: false          # already scored untrained (2-pass run)
+eval_every: 285           # held-out learning curve, as image-search-4b-long
+eval_batch_pages: 8
+top_k: 100
+smoke_steps: 6
+smoke_questions: 8
+smoke_pages: 20
