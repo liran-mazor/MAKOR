@@ -5,7 +5,7 @@
 # Run: bash runs/runpod/p3_train.sh configs/p3/image-search-qwen3-vl-embedding-2b-distill.yaml
 name: image-search-qwen3-vl-embedding-2b-distill-s1
 kind: image               # p3_train.sh: slim.train.vision_lora
-distill: {teacher: data/processed/p3_sets/distill/teacher.jsonl, weight: 1.0, temperature: 2.0}
+distill: {teacher: data/processed/p3_sets/distill-s1/teacher.jsonl, weight: 1.0, temperature: 2.0}
 wandb_group: p3-train
 plan: docs/decisions/D89.md
 model: Qwen/Qwen3-VL-Embedding-2B

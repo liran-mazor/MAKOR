@@ -227,7 +227,7 @@ def train(*names: str) -> None:
               f"{len(ng)} negative groups, {len(gr)} embedder groups")  # fmt: skip
 
 
-def distill_in(cfg_path: str) -> None:
+def distill_in(cfg_path: str, name: str = "distill") -> None:
     """Every (question, page) pair an image run's schedule holds (set A), packed for the teacher
     (D89 item 8) in the scoring pod's format -> p3_sets/distill/{cands.jsonl,pages.json}. The
     page text is the text the reranker was trained on; chart and image-only pages get the
@@ -261,18 +261,18 @@ def distill_in(cfg_path: str) -> None:
         sys.exit(f"{len(missing)} chart pages of the schedule have no Sonnet text yet "
                  f"(slim.data.vision_api): {missing[:5]}")  # fmt: skip
     q = {r["id"]: r["question"] for r in rows}
-    d = SETS / "distill"
+    d = SETS / name
     _dump(d / "cands.jsonl", [{"qid": k, "question": q[k], "cands": v} for k, v in pairs.items()])
     (d / "pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
     print(f"{d}: {len(pairs)} questions, {sum(map(len, pairs.values()))} pairs, {len(pages)} "
           f"pages, {read} with Sonnet text")  # fmt: skip
 
 
-def distill_out() -> None:
+def distill_out(name: str = "distill") -> None:
     """The teacher's shards (p3_sets/distill/teacher/scores_*.jsonl) -> teacher.jsonl, every
     pair present; and how the scores compare with the ones the same reranker gave paper 2's
     embedder pools (embed_train/teacher_scores) on the pairs both hold."""
-    d = SETS / "distill"
+    d = SETS / name
     want = {r["qid"]: set(r["cands"]) for r in _load(d / "cands.jsonl")}
     out = {}
     for f in sorted((d / "teacher").glob("scores_*.jsonl")):

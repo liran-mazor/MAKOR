@@ -1,0 +1,41 @@
+# Held-out scoring of the set-A text-search and rerank adapters (D89 approved program, item 2;
+# exploratory). Each trained arm and the same model untrained rank the 3 held-out reports
+# through slim.eval.p3_heldout: embed arms over every page of the question's report, rerank arms
+# over the hybrid top 50 (D52's candidates, the list the MAKOR-Rerank held-out row uses).
+# Run: bash runs/runpod/p3_eval.sh configs/p3/eval-heldout-seeds.yaml
+name: heldout-seeds
+batch_tokens: 32768       # padded tokens per forward
+top_k: 100                # pages kept per question by an embed arm
+rerank_top: 50            # candidates per question for a rerank arm
+rerank_sets: [A]          # question sets the rerank arms score; embed arms rank every set
+score_sets: [A]           # sets scored by `report`: A = Haiku's 504 held-out questions
+arms:
+  - name: text-search-4b
+    config: configs/p3/text-search-4b.yaml
+    adapter: data/processed/p3/text-search-4b/adapter
+  - name: text-search-4b-s1
+    config: configs/p3/text-search-4b-s1.yaml
+    adapter: data/processed/p3/text-search-4b-s1/adapter
+  - name: text-search-qwen3-embedding-4b
+    config: configs/p3/text-search-qwen3-embedding-4b.yaml
+    adapter: data/processed/p3/text-search-qwen3-embedding-4b/adapter
+  - name: text-search-qwen3-embedding-4b-s1
+    config: configs/p3/text-search-qwen3-embedding-4b-s1.yaml
+    adapter: data/processed/p3/text-search-qwen3-embedding-4b-s1/adapter
+  - name: rerank-4b
+    config: configs/p3/rerank-4b.yaml
+    adapter: data/processed/p3/rerank-4b/adapter
+  - name: rerank-4b-s1
+    config: configs/p3/rerank-4b-s1.yaml
+    adapter: data/processed/p3/rerank-4b-s1/adapter
+  - name: rerank-qwen3-reranker-4b
+    config: configs/p3/rerank-qwen3-reranker-4b.yaml
+    adapter: data/processed/p3/rerank-qwen3-reranker-4b/adapter
+  - name: rerank-qwen3-reranker-4b-s1
+    config: configs/p3/rerank-qwen3-reranker-4b-s1.yaml
+    adapter: data/processed/p3/rerank-qwen3-reranker-4b-s1/adapter
+compare:
+  - [text-search-4b, text-search-qwen3-embedding-4b]
+  - [text-search-4b-s1, text-search-qwen3-embedding-4b-s1]
+  - [rerank-4b, rerank-qwen3-reranker-4b]
+  - [rerank-4b-s1, rerank-qwen3-reranker-4b-s1]
