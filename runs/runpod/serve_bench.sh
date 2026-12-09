@@ -36,9 +36,11 @@ echo "shipping code, config, trace and adapters"
 tar cf - pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $FILES |
   "${SSH[@]}" "mkdir -p /app && tar xf - --no-same-owner -C /app"
 set +e
-"${SSH[@]}" bash -s -- "$CFG" "${MODELS//,/ }" "$SHA" "${SETUPS:-C A}" "${SETUP_MIN:-45}" <<'EOF'
+# ssh joins arguments with spaces: lists travel comma-separated
+SETUPS=${SETUPS:-C A}
+"${SSH[@]}" bash -s -- "$CFG" "$MODELS" "$SHA" "${SETUPS// /,}" "${SETUP_MIN:-45}" <<'EOF'
 set -euo pipefail
-CFG=$1 MODELS=$2 SETUPS=$4 SETUP_MIN=$5
+CFG=$1 MODELS=${2//,/ } SETUPS=${4//,/ } SETUP_MIN=$5
 export GIT_SHA=$3
 cd /app && mkdir -p /out
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | tee /out/gpu.txt
@@ -64,7 +66,8 @@ RC=0
 for S in $SETUPS; do
   # a setup that hangs gets its stacks dumped (SIGABRT -> faulthandler) and the next one runs
   timeout -s ABRT "${SETUP_MIN}m" python -m slim.serve.replay run "$CFG" "$S" /out 2>&1 |
-    tee "/out/$S.log" | grep -v -E "it/s|INFO .*(metrics|Avg prompt)" | tail -60 || RC=1
+    tee "/out/$S.log" | { grep --line-buffered -E "engine |canary|c=|done|Error|Traceback" || true; } ||
+    RC=1
   pkill -9 -f "EngineCore" 2>/dev/null || true; sleep 5
   nvidia-smi --query-gpu=memory.used --format=csv,noheader
 done
