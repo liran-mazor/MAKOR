@@ -4,15 +4,19 @@
 # qwen-samp-inject-r3-20261120-1412-2568b7b_frac1.0; W&B ac1e3032c700 / fc5eb5ad2388 /
 # fa1ec1c71430): variant inject (slim.eval.inject jobs from data/processed/cell_edit/inject.jsonl,
 # dev file only, never --faith), 3 passes (--k 3), model-card sampling, r3 search (ft-b embedder +
-# the D52 reranker adapter), b512. That run is the dose-0 comparison, so the instruct model is not
-# rerun unless INSTRUCT=1. Runs go seed 0 of each arm first, so a run cut by MAX_H still covers
+# the D70 0.6B reranker 06b-s0), b512. Dose 0 is the instruct model rerun here on the 0.6B (INSTRUCT=1,
+# 2026-12-05); D85's 4B run stays only as a sanity row. Runs go seed 0 of each arm first, so a run cut by MAX_H still covers
 # every arm. JAIL=0: the python tool runs with the inner wall only (D57).
 # Same plumbing as cpt_dev.sh: detached job (setsid nohup), one marker per model, /out pulled back
 # every POLL s into data/processed/cpt/dev16/inject/, the pod terminated at the end, on MAX_H, or
 # on exit, plus the on-pod backstops.
 # Run: bash runs/runpod/cpt_dev_inject.sh
 #   env: RUNS (7 runs, seed-0 first), INSTRUCT (0), MAX_H (24), GPUS (NVIDIA L40S), CLOUD
-#        (COMMUNITY), POLL (300), REPO (LiranMazor/makor-cpt), ADAPTER (20261120-1412-2568b7b/frac1.0)
+#        (COMMUNITY), POLL (300), REPO (LiranMazor/makor-cpt), ADAPTER (06b-s0, D70), OUT (local pull
+#        dir), HF_DATASET (LiranMazor/makor-cpt-dev16, private: each model's records are pushed there
+#        as soon as it finishes). OPENBLAS_NUM_THREADS=1 and the orphan-vLLM cleanup: the 2026-12-05
+#        12:01Z hang (a numpy matmul in Search.dense held the search lock; the HANG_S exit left both
+#        vLLM servers up). A model counts as done only with all 3 passes (one retry).
 # The ft-b embedder comes from HF (LiranMazor/makor-embed) on the pod, not over ssh.
 # Needs RUNPOD_API_KEY and HF_TOKEN in .env. Score: uv run python -m slim.eval.cpt_dev --inject
 set -euo pipefail
@@ -20,10 +24,10 @@ cd "$(dirname "$0")/../.."
 RUNS=${RUNS:-raw-s0 synthetic-s0 placebo-s0 raw-s1 synthetic-s1 raw-s2 synthetic-s2}
 INSTRUCT=${INSTRUCT:-0}
 MAX_H=${MAX_H:-24} POLL=${POLL:-300} REPO=${REPO:-LiranMazor/makor-cpt}
-ADAPTER=${ADAPTER:-20261120-1412-2568b7b/frac1.0}
+ADAPTER=${ADAPTER:-06b-s0}
 source runs/runpod/pod.sh
 PROC=data/processed
-OUT=$PROC/cpt/dev16/inject
+OUT=${OUT:-$PROC/cpt/dev16/inject}
 ADIR=$PROC/rerank_adapter/$ADAPTER
 HFILES="data/dev_questions.csv data/dev_cross_company.csv $PROC/context_lines.jsonl $PROC/vision/md
   $PROC/pages $PROC/page_labels_ctx.csv $PROC/cell_edit/edits.jsonl $PROC/cell_edit/inject.jsonl
@@ -44,7 +48,8 @@ for try in 1 2 3; do
     && break
   echo "shipping failed (try $try)"; [ "$try" = 3 ] && exit 1; sleep 20
 done
-grep -E '^HF_TOKEN=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app/.env"
+{ grep -E '^HF_TOKEN=' .env | tr -d '\r'; echo "HF_DATASET=${HF_DATASET:-LiranMazor/makor-cpt-dev16}"; } |
+  "${SSH[@]}" "cat > /app/.env"
 "${SSH[@]}" "cat > /app/job.sh" <<'EOF'
 #!/usr/bin/env bash
 # on the pod: bash /app/job.sh "RUNS" REPO MAX_H INSTRUCT ADIR
@@ -88,12 +93,40 @@ snapshot_download('LiranMazor/makor-embed', local_dir='data/processed/embed_mode
     || { step "embed_pages failed"; tail -20 /out/embed_pages.log; touch /out/JOB_FAILED; exit 1; }
   touch /out/marks/env
 fi
-inject() {  # NAME WEIGHTS: the frozen D85 inject job (3 passes), policy weights swapped
-  PYTHONPATH=/app/src PATH=/venv/bin:$PATH /venv/bin/python -c "import sys
+cleanup() {
+  pkill -f '[v]llm serve' || true
+  for _ in $(seq 30); do pgrep -f '[v]llm serve' >/dev/null || break; sleep 2; done
+  pkill -9 -f '[v]llm serve' || true; sleep 5
+}
+once() {  # NAME WEIGHTS
+  cleanup
+  PYTHONPATH=/app/src PATH=/venv/bin:$PATH OPENBLAS_NUM_THREADS=1 /venv/bin/python -c "import sys
 import slim.eval.harness_job as j
 j.MODELS['qwen'][0] = sys.argv.pop(1); j.main()" "$2" "$ADIR" "/out/inject/$1.jsonl" \
     inject --k 3 --search r3 > "/out/inject/$1.log" 2>&1
-  grep -E ' correct, |^wrote ' "/out/inject/$1.log"
+  cleanup
+  grep -E ' correct, |^wrote |^Timeout' "/out/inject/$1.log"
+  [ "$(grep -cE '^inject s[0-2]: ' "/out/inject/$1.log")" = 3 ]
+}
+inject() {  # one retry; a failed try is kept as NAME.tryN
+  for t in 1 2; do
+    once "$@" && return 0
+    step "$1: try $t short of 3 passes"
+    mv "/out/inject/$1" "/out/inject/$1.try$t"; mv "/out/inject/$1.log" "/out/inject/$1.try$t.log"
+  done
+  return 1
+}
+push() {  # NAME: this model's records to the private HF dataset as soon as it finishes
+  for t in 1 2 3; do
+    /venv/bin/python -c "import sys
+from huggingface_hub import HfApi
+HfApi().upload_folder(repo_id=sys.argv[1], repo_type='dataset', folder_path='/out/inject',
+    path_in_repo='inject', allow_patterns=[sys.argv[2] + '/*', sys.argv[2] + '.log'],
+    commit_message='dev16 inject ' + sys.argv[2])" "$HF_DATASET" "$1" > /out/push.log 2>&1 \
+      && { step "$1: pushed to $HF_DATASET"; return 0; }
+    sleep 30
+  done
+  step "$1: HF push FAILED"; tail -5 /out/push.log
 }
 if [ "$INSTRUCT" = 1 ] && [ ! -f /out/marks/instruct ]; then
   step "inject: instruct"; inject instruct Qwen/Qwen3.5-4B && touch /out/marks/instruct
@@ -110,9 +143,10 @@ snapshot_download(sys.argv[1], allow_patterns=[sys.argv[2] + '/dose-16/*'], loca
       --out /models/chat > "/out/chat/$run.log" 2>&1
     rm -rf "/models/$run"
     step "$run: inject"; inject "$run" /models/chat
-  ); then touch "/out/marks/$run"; step "$run: done"; else step "$run: FAILED"; fi
+  ); then touch "/out/marks/$run"; step "$run: done"; push "$run"; else step "$run: FAILED"; fi
   rm -rf /models
 done
+cleanup
 step "all done"
 touch /out/JOB_DONE
 sleep 1800  # the laptop pulls and terminates first; this is the backstop

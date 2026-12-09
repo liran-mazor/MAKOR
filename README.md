@@ -6,7 +6,7 @@ A small model reads TASE company filings (MAGNA), finds the relevant table rows,
 
 ## Research questions
 
-Two papers, each with one claim, both fixed before any results (D40).
+Three papers, each with one claim (D40, D87).
 
 **Paper 1, "Right Number, Right Cell?": do small tool-using agents actually read what they cite, and does training change that?** (D33)
 
@@ -15,20 +15,22 @@ Two papers, each with one claim, both fixed before any results (D40).
 
 Faithfulness is tested by changing the value in the cited cell, or removing the source, and checking whether the answer follows. If an arm loses faithfulness, a probe and activation patching on the SFT and GRPO checkpoints show where inside the model the cited value stops being used (D35), and steering tests whether pushing a "read the report" direction back in restores it (D37, D62). A secondary result checks safety: does GRPO weaken the model's refusals while it still knows inside that a request is harmful, and can steering that switches on only for harmful requests restore them without hurting MAKOR (D46)? Each lifecycle stage (base → continued pretraining → SFT → GRPO → quantized) is a condition of the study, measured on accuracy, faithfulness and cost, with the frontier model as a reference point, not a competitor (D38). Margins and the test set are fixed in [`docs/EVAL_PROTOCOL.md`](docs/EVAL_PROTOCOL.md) before training.
 
-**Paper 2 (Hebrew search stack): in a Hebrew financial-report search stack, does training each stage help, and do the gains add up?** (D65)
+**Paper 2 (MAKOR search benchmark): do AI-written questions rank Hebrew report-search systems the way real questions do?** (D88, D91)
 
-The search stack is a hybrid first stage, then a reranker. A 2×2 design on the same questions: the embedder in the hybrid is off-the-shelf BGE-M3 or fine-tuned, and the reranker is untuned or LoRA-tuned (D52). A 5th arm re-mines the reranker's training negatives from the fine-tuned embedder's candidates. The cost claim: a trained first stage lets the reranker read the top 20 pages instead of the top 50 with no loss. Three off-the-shelf embedders under 1B all scored below BGE-M3, so BGE-M3 is the one fine-tuned. Runs are chosen on 3 held-out reports, and dev is scored once at the end. Paper 2 cites paper 1 for MAKOR and claims only the search result.
+AI-written questions rank off-the-shelf search systems the way analyst-derived and SEC-comment questions do, but they overstate systems trained on questions from the same writing pipeline, so the paper recommends judging trained systems on the analyst, SEC and dev questions too (D91). The release is the MAKOR search set with its filings (D86) plus MAKOR-Embed (fine-tuned BGE-M3) and MAKOR-Rerank (fine-tuned 0.6B reranker), the search-stack study's 2×2 (D65), and the sealed results (D77); paper 2 trains nothing new (D87).
 
-Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); paper 1 cites paper 2 for MAKOR (D72). Paper 2 goes to the SIGIR 2027 Resource track (paper due 11 Feb 2027) (D80). Paper 3 (one Qwen3.5-4B base with four LoRAs) goes to EMNLP 2027 via ARR (~late May) (D89).
+**Paper 3 ("Swap the Adapter"): can one Qwen3.5-4B base with four LoRAs match same-size specialists on search, reranking and the agent, and serve cheaper?** (D87, D89)
 
-**What goes where** (D40, D65):
+Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via ARR only if it is rejected (D29); paper 1 cites paper 2 for MAKOR (D72). Paper 2 goes to the SIGIR 2027 Resource track (paper due 11 Feb 2027) (D80). Paper 3 (one Qwen3.5-4B base with four LoRAs) goes to the ACL 2027 workshop (~25 Apr, non-archival) as a three-job version, then to EMNLP 2027 via ARR (~late May) (D89).
 
-| Piece | What it is | Paper 1 (Right Number, Right Cell?) | Paper 2 (Hebrew search stack) | Long arXiv version / blog |
+**What goes where** (D40, D65, D91):
+
+| Piece | What it is | Paper 1 (Right Number, Right Cell?) | Paper 2 (MAKOR search benchmark) | Long arXiv version / blog |
 |---|---|---|---|---|
 | MAKOR | the Hebrew financial question set | introduced | cites it | how it was built |
 | GRPO with citation reward (H1) | RL training | main claim | | |
 | SFT with distillation | learning from a teacher | comparison row | | distillation test in appendix |
-| Four training arms | SFT / SFT then GRPO / SFT then GRPO + grounding / SFT then on-policy distillation (D57) | yes | | |
+| Four training arms | SFT / SFT then GRPO / SFT then GRPO + grounding / SFT then on-policy distillation (D93) | yes | | |
 | Edit-the-cell test | does the answer follow the source? | core | | |
 | Sealed faithfulness set | questions opened only once | yes | | |
 | Activation patching | where in the model reading breaks | evidence | | |
@@ -38,7 +40,7 @@ Targets: paper 1 goes to an ACL 2027 workshop (~25 Apr), and to EMNLP 2027 via A
 | Safety check (D46) | does RL weaken refusals; can steering restore them? | secondary result | | in full if cut |
 | Continued pretraining (H2) | training on the reports themselves | one figure | | in full |
 | Frontier model (D53) | reference | one row | | |
-| Search-stack 2×2 | embedder (BGE-M3 or fine-tuned) × reranker (untuned or LoRA), plus a re-mined 5th arm | | main claim | |
+| Search-stack 2×2 | embedder (BGE-M3 or fine-tuned) × reranker (untuned or LoRA), plus a re-mined 5th arm | | supporting evidence (claim: D91) | |
 | Harness, retrieval, pre-answer checks | the fixed setup | setup line | retrieval is the study | details |
 | Quantization: accuracy, tool-call validity, faithfulness, cost per 1K tasks (BF16, FP8, 4-bit) | serving cost and what it breaks | | | one table |
 | Thinking-budget sweep, pass^k | think longer; how often always right | | | appendix |
@@ -61,10 +63,10 @@ Open questions: [`docs/OPEN_QUESTIONS.md`](docs/OPEN_QUESTIONS.md); related work
 | 1b | **Scale and freeze:** grow the dev set, write and freeze the test set and the faithfulness set (frozen 27 Nov, tag `freeze-2026-11-27`; D21, D36) | Nov 2026 (done 27 Nov) |
 | 2 | **Tools:** sandboxed Python + per-filing search (hybrid search plus an open reranker fine-tuned on 2024 reports, D49–D52); pre-answer checks and a turn counter; harness tuned with failure tags, then frozen before SFT (D24) | Oct–Dec 2026 |
 | 3 | **Baseline:** the candidate base models (D14) through the same frozen harness and turn budget, thinking-budget sweep, pass^k; the frontier model as a reference, one run per question (D38); gap check on the slice in Nov | Nov 2026, Jan 2027 |
-| 3b | **Search-stack study (paper 2):** fine-tune BGE-M3 (hard negatives plus distillation from the LoRA reranker), then the embedder × reranker 2×2 and a re-mined 5th arm; runs chosen on 3 held-out reports, dev scored once at the end (D65) | Feb–Mar 2027 |
+| 3b | **Search-stack study (paper 2):** fine-tune BGE-M3 (hard negatives plus distillation from the LoRA reranker), then the embedder × reranker 2×2 and a re-mined 5th arm; runs chosen on 3 held-out reports, dev scored once at the end (D65); sealed look 28 Nov (D77); human checks B–B4 (D88, D91) | Nov–Dec 2026 |
 | 4 | **Continued pretraining:** Phoenix's public reports plus general Hebrew; faithfulness compared on seen vs unseen reports (D26, D33, D71); plus one synthetic-rewrite run (D79) and a dose curve over passes (D82); base model plus chat vector, 3 seeds per arm and a general-text placebo (D83) | Jan 2027 |
 | 5 | **SFT (LoRA):** distillation from correct teacher trajectories plus code-checked synthetic questions (D24, D27) | Feb 2027 |
-| 6 | **RL (GRPO) and on-policy distillation:** four arms from the same SFT checkpoint: SFT (frozen) / SFT then plain GRPO / SFT then GRPO + grounding reward / SFT then on-policy distillation from the 27B teacher (D57); ScaleRL recipe, per-reward normalization, citation and abstention guards; grounding check logged in every arm, rewarded in the repair arm (D55, D57) | Mar 2027 |
+| 6 | **RL (GRPO) and on-policy distillation:** four arms from the same SFT checkpoint: SFT (frozen) / SFT then plain GRPO / SFT then GRPO + grounding reward / SFT then on-policy distillation from the 27B teacher (D93); ScaleRL recipe, per-reward normalization, citation and abstention guards; grounding check logged in every arm, rewarded in the repair arm (D55, D93) | Mar 2027 |
 | 6b | **Inside the model:** probe + activation patching on the SFT and GRPO checkpoints, then steering the GRPO model; time-boxed to two weeks; patching and steering are mandatory for paper 1, the probe is cut first if late (D35, D37, D41); the safety check runs on the same checkpoints and is cut first (D46) | ~20 Mar–3 Apr 2027 |
 | 7 | **Serving:** BF16 / FP8 / AWQ grid with vLLM; accuracy and faithfulness lost, latency, throughput, cost at realistic GPU use (D24) | Apr 2027 |
 | 8 | **Final eval + cost:** test set once, every lifecycle rung: accuracy, paired CIs, $/1K tasks; faithful-citation rate from the separate frozen faithfulness set (D36) | by ~10 Apr 2027 |
@@ -79,7 +81,7 @@ src/slim/{data,sandbox,rewards,train,eval}/   importable code
 configs/   one YAML per run
 runs/      shell entrypoints (Linux)
 tests/     CPU-only tests
-docs/      DECISIONS, OPEN_QUESTIONS, RELATED_WORK, EVAL_PROTOCOL, COST_MODEL, REWARD_HACKS, DATA_CARD
+docs/      DECISIONS (+ decisions/), OPEN_QUESTIONS, RELATED_WORK, EVAL_PROTOCOL, COST_MODEL, REWARD_HACKS, DATA_CARD, FINDINGS, notes/
 results/   final tables + W&B links
 data/      local only, gitignored
 ```
@@ -94,8 +96,8 @@ uv run pytest
 
 ## Data policy
 
-Public data only (MAGNA / Maya). Filings are not re-hosted; see [`docs/DATA_CARD.md`](docs/DATA_CARD.md).
+Public data only (MAGNA / Maya). Paper 2's release ships the filings, credited to the issuer and Maya, with a takedown contact (D86); see [`docs/DATA_CARD.md`](docs/DATA_CARD.md).
 
 ## License
 
-Code: [Apache-2.0](LICENSE). Filing data: subject to TASE/MAGNA terms.
+Code: [Apache-2.0](LICENSE). Annotations: CC BY 4.0; filings: credited to their issuers and Maya (D86).

@@ -1,6 +1,6 @@
 # Related work
 
-Papers that bear on the two research questions (D33 for paper 1, D40 for paper 2): what each did, how SLiM differs, and how much of it was actually read. Cite only papers marked **read** in either paper's related-work section; read the others in full first.
+Papers that bear on the three papers (D33 for paper 1, D91 for paper 2, D89 for paper 3): what each did, how MAKOR differs, and how much of it was actually read. Cite only papers marked **read** in either paper's related-work section; read the others in full first.
 
 Read status: **read** = full text read; **partial** = part of the full text read; **abstract** = abstract or search snippet only.
 
@@ -84,20 +84,44 @@ Read status: **read** = full text read; **partial** = part of the full text read
 | HEBATRON (arXiv 2605.11255) | PwC Next + MAFAT: Nemotron-3-Nano 30B MoE (~3B active) with ~154B tokens of Hebrew continued pretraining and 2M SFT samples, Apache-2.0 weights; Hebrew avg 73.8 vs Gemma-3-27B 76.3; English drops after CPT despite a "no forgetting" claim. | General Hebrew chat, no finance, tool use, retrieval or faithfulness; untested here, so a reviewer may ask for it as a baseline (paper 1) and why the one base is not it (paper 3). | abstract + first half |
 | HEntailment (arXiv 2611.37176) | Bar-Ilan, EACL 2027: native Hebrew NLI built from existing QA/summary data; contradictions by swapping numbers or entities; training on translated NLI hurts native items. | Their number swaps are text-level labels, ours edit the cited cell and check the answer; supports native over translated Hebrew eval (paper 2, D88). | abstract + first half |
 
-## Playbooks instead of training (paper 2, D40)
+## Abstention and the always-abstain baseline (D58, D59)
 
-Read status from the Nov 2026 review: each paper was checked against its abstract or HTML, none read in full.
+From the novelty check of 2026-11-21 (verdict: not novel; a reporting duty, not a finding). Read depth was not recorded per paper.
 
 | Paper | What they did | How we differ | Read |
 |---|---|---|---|
-| ★ Agentic Context Engineering: Evolving Contexts for Self-Improving Language Models (ACE, arXiv 2510.04618v3) | A generator, reflector and curator build an itemized playbook of bullets merged by code (with helpful/harmful counters and dedup), offline (train split, ≤5 epochs) or online. DeepSeek-V3.1 in every role: AppWorld 42.4 → 59.4, FiNER + Formula 69.1 → 81.9 (single runs, no CIs). Nothing under 70B (Llama-3.3-70B on FiNER: +2.4). Without labels, FiNER barely moves offline (+0.4) and drops online (−3.4). Swapping in a GPT-5.1 reflector for a DeepSeek follower adds only +0.2 over self-reflection (Table 16). Playbooks hold code, tools and domain facts. No faithfulness metric, no weight-training baseline. | ACE is our A1 baseline. We test a frontier writer for a 4B follower (A2 vs A1), where their Table 16 hints the gain may be small for a strong follower; procedure-only playbook frozen before test; Hebrew filings; against our own SFT and GRPO; citation faithfulness as well as accuracy. Borrow delta bullets, code-side merge and counters. | read (prompt figures are images, not read) |
-| ★ GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning (arXiv 2507.19457v2) | Evolves a prompt as the model reflects on its own traces plus text feedback, keeping a Pareto front of candidates. On Qwen3-8B, a six-task average of 54.9 vs 48.9 for GRPO (LoRA r16, 24k rollouts, lightly tuned) and 47.8 for MIPROv2, using 1.8k–7k rollouts. Lost to GRPO on AIME-25 (32 vs 38); LiveBench gap 0.7. Single runs, no CIs. Transfer tested only weak to strong (Qwen3-8B prompts on GPT-4.1-mini: +9). v1 notes weight updates likely win when data is plentiful. | Never has a stronger model write for a weaker one (our A2), never measures faithfulness. Our A1 is close to GEPA's setting, so a reviewer will ask for GEPA with a GPT-5.5 reflection model. We add a frozen harness, Hebrew financial QA, full SFT and GRPO arms, and CIs. | read (plots and prompt dumps skimmed) |
-| Optimizing Instructions and Demonstrations for Multi-Stage Language Model Programs (MIPROv2, arXiv 2406.11695) | DSPy's Bayesian search over instructions and few-shot examples together; best on 5 of 7 programs. | The older prompt-optimizer baseline. Our playbook holds procedure only: no examples, no values. | abstract |
-| ★ Dynamic Cheatsheet: Test-Time Learning with Adaptive Memory (arXiv 2504.07952) | A model keeps its own memory of strategies and code across test questions. Large gains for strong models; weak ones (GPT-4o-mini) pollute it, and it can collapse. | Our playbook is built offline on practice questions and frozen before the test; the writer can be a different model from the follower. | partial |
-| Agent Workflow Memory (AWM, arXiv 2409.07429) | Turns past trajectories into reusable workflows; +51.1% relative success on WebArena. | Workflows inherit the errors of the runs they came from; we keep an edit only if it helps on held-out practice questions. | partial |
-| ★ SkillOpt: Executive Strategy for Self-Evolving Agent Skills (arXiv 2605.23904) | A separate optimizer model makes small edits to a skill for a frozen target, kept only on a held-out gain. Claims transfer across model sizes, without detail. | We measure that large-to-small transfer directly, on a small open model. | abstract |
-| Rethinking Self-Evolving Agent Skills: Feedback Dynamics over Multiple Rounds (arXiv 2608.02636) | Over multiple rounds, 55 of 388 candidate skills set a new validation best; 9 of the 11 skills picked on validation improved on test, all from feedback that included failures. | Basis for gating every edit on held-out data and feeding the writer the follower's failures. | abstract |
-| ★ On the generalization of language models from in-context learning and finetuning: a controlled study (Lampinen et al., arXiv 2505.00661) | Data-matched: in-context learning generalizes more flexibly than fine-tuning; fine-tuning on data augmented with in-context inferences catches up; the smaller model sometimes used context worse. | A reason to doubt a small follower can use a playbook; A2 vs A0 tests it on our task. | partial |
+| Know What You Don't Know: Unanswerable Questions for SQuAD (arXiv 1806.03822) | ~50% unanswerable dev/test; an always-abstain baseline gets 48.9 test F1, and models sit closer to it than to humans. | The same point, seven years earlier, on extractive QA; we cite it for D59's split reporting. | not recorded |
+| TrustSQL: A Reliability Benchmark for Text-to-SQL Models with Diverse Unanswerable Questions (arXiv 2403.15879) | An Abstain-All baseline; under a penalty for wrong answers no method beats it. | Strongest prior art (LLM-era, table-adjacent); ours is small tool-using agents on Hebrew filings. | not recorded |
+| Knowing When Not to Answer: Evaluating Abstention in Multimodal Reasoning Systems (arXiv 2604.14799) | Always-, never- and random-abstain anchors; answerable and unanswerable accuracy reported apart. | Multi-agent, not tool-using, not finance. | not recorded |
+| AbstentionBench: Reasoning LLMs Fail on Unanswerable Questions (arXiv 2506.09038) | Abstention recall/precision/F1; reasoning fine-tuning lowers abstention ~24%. | No trivial baseline; the drift direction under training is why D59 splits gains. | not recorded |
+| GRACE: Reinforcement Learning for Grounded Response and Abstention under Contextual Evidence (arXiv 2601.04525) | RL for abstention on QASPER/HotpotQA (Qwen3-4B, Llama3.1-8B); per-split and balanced accuracy. | English, no tables or finance; D33 rejected abstention as a research question because of it. | not recorded |
+| DeclineCraft: A RAG Abstention Benchmark (arXiv 2610.28340) | 700 answerable / 300 unanswerable; per-split rates plus a balanced F1. | Minecraft wiki domain. | not recorded |
+| When2Call (arXiv 2504.18851) | Tool-calling abstention (call / ask / refuse), macro F1 because accuracy hides never-refuse models. | Closest agent/tool work; no trivial baseline. | not recorded |
+| Unanswerability Evaluation for Retrieval Augmented Generation (arXiv 2412.12300) | UAEval4RAG: unanswered and acceptable ratios plus a joint score. | Metric source for the sealed agent test (D77). | not recorded |
+| RealFin (arXiv 2602.07096) | Finance questions with premises removed; models guess. | No trivial baseline mentioned. | abstract |
+| Know Your Limits: A Survey of Abstention in Large Language Models (arXiv 2407.18418) | Surveys abstention metrics (accuracy/precision/recall/F1, coverage, effective reliability, AURC). | Does not raise the trivial-baseline issue. | not recorded |
+| Rejection Improves Reliability (arXiv 2403.18349) | RL from knowledge feedback to refuse unknown questions. | Definitions not re-read. | not recorded |
+| Why Language Models Hallucinate (arXiv 2509.04664) | Under 0-1 grading guessing is optimal; benchmarks should penalise confident errors more than abstentions. | Our set has the mirror problem (abstention is sometimes correct and cheap); one sentence in paper 1. | not recorded |
+
+TAT-QA (arXiv 2105.07624), T2-RAGBench (arXiv 2506.12071) and FinanceBench have no unanswerable items, so the issue never arises there.
+
+## Evaluation statistics and metrics (paper 2 sealed run, D77)
+
+Sources behind D77's metric rules (research note of 2026-11-27, before the look). Read depth was not recorded.
+
+| Paper | What we take |
+|---|---|
+| τ-bench (arXiv 2406.12045); Beyond pass@1: A Reliability Science Framework for Long-Horizon LLM Agents (arXiv 2603.29231) | pass^k next to pass@k and mean@k |
+| Enabling Large Language Models to Generate Text with Citations (ALCE, arXiv 2305.14627) | citation precision vs recall |
+| Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations (arXiv 2411.00640) | clustered bootstrap, effect size with CI as the headline, seed spread |
+| Towards Reliable Testing for Multiple Information Retrieval System Comparisons (arXiv 2501.03930) | Holm on headline contrasts, BH across the exploratory table |
+| Bowyer, Aitchison, Ivanova, small-data critique of CLT error bars (arXiv 2503.01747) | "not shown on this set", never "no difference" |
+| Moving Beyond Downstream Task Accuracy for Information Retrieval Benchmarking (arXiv 2212.01340) | latency p50/p95, cost per 1K queries, index size |
+| RefusalBench (arXiv 2510.10390); Measuring and Enhancing Trustworthiness of LLMs in RAG (arXiv 2409.11242) | over-refusal rate; joint answerable/unanswerable score |
+| eRAG (arXiv 2404.13781); RAGChecker (arXiv 2408.08067) | accuracy conditioned on gold shown; context utilization |
+| AI Agents That Matter (arXiv 2407.01502) | tokens, turns, searches and cost per correct answer |
+
+Playbooks instead of training (D40's paper 2, replaced by D65): the review table is in commit 7948719.
 
 ## AI-written vs real questions (paper 2, D88)
 
@@ -153,3 +177,7 @@ Found by a search on 2026-12-03; each paper checked against its arXiv abstract (
 | Beveridge: Open Weight System One Decision Models with Calibrated Probabilities (arXiv 2611.18655) | Decision models answer typed yes/no or choice questions in one forward pass with calibrated probabilities; a 0.4B model beats general LLMs on their benchmark. | Basis for treating reranking as a calibrated yes/no decision; we compare against a Qwen3.5-4B decision model zero-shot. | abstract |
 | To Jev or Not to Jev: When Can System-1 Decision Models Replace LLM Judges? (arXiv 2611.00505); General Decision Models: Benchmarking and Insights Beyond Jev (arXiv 2610.03935) | Decision models match some generative judges and are strong when evidence is in the input, but overstate their probabilities. | Why Yev-Decision-1 (a Qwen3.5-4B decision model on Hugging Face, model card only, no paper) is a zero-shot reranker row, with calibration reported. | abstract |
 | Certifying Compressed Language Models: An Audit and a Statistical Toolkit (arXiv 2608.15046) | Per-item churn runs ~5x the net accuracy delta; of 16 audited equivalence claims, none states a margin in advance or releases matching per-item outputs. | No standard non-inferiority reference for ML evals was found; this is the closest. We state the −3 point margin before the test and release per-item outputs. | abstract |
+| MORE (arXiv 2607.02956) | Multilingual document parsing benchmark; Hebrew is a sliver of a 5% "Other" bucket. | Parsing, not retrieval. | abstract |
+| DictaRashi (arXiv 2611.29760); NeoDictaBERT (arXiv 2510.20386) | Hebrew base resources; NeoDictaBERT includes a Hebrew Semantic Retrieval benchmark (text). | None is visual retrieval. | abstract |
+
+**Hebrew page-image retrieval novelty check (2026-12-03, arXiv API, web and HF Hub search).** Gap for Hebrew, partial for RTL scripts: no Hebrew page-image retrieval benchmark, model or evaluation found (high confidence; medium that nothing is in press). "Visual retrievers fail on non-Latin scripts" is already known (MIRACL-VISION, VisR-Bench), so Hebrew is a new data point, not the discovery. Possibly novel: hub collapse (a few pages win most queries) as the failure mode of visual retrievers on a low-resource script; worth a k-occurrence skew measure and a check on Arabic/Farsi MIRACL-VISION. A reviewer will ask for an OCR/parse-quality control with BM25 on the same text (arXiv 2603.04238) and a fine-tuned visual retriever on the same Hebrew pairs before any modality claim (answered by the D89 pilots, `docs/notes/vision_pilot_plan.md`).

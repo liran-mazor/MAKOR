@@ -605,9 +605,9 @@ def run_question(
 # --- backends and data ---------------------------------------------------------------------
 
 
-def openai_chat(base_url: str, model: str, **extra) -> Chat:
-    """OpenAI-style /chat/completions with tools (vLLM, llama.cpp, OpenAI)."""
-    key = os.environ.get("OPENAI_API_KEY", "none")
+def openai_chat(base_url: str, model: str, api_key: str | None = None, **extra) -> Chat:
+    """OpenAI-style /chat/completions with tools (vLLM, llama.cpp, OpenAI, OpenRouter)."""
+    key = api_key or os.environ.get("OPENAI_API_KEY", "none")
 
     def chat(msgs: list[dict], tools: list[dict]) -> tuple[dict, dict]:
         body = {"model": model, "messages": msgs, "tools": tools, **extra}
@@ -625,6 +625,8 @@ def openai_chat(base_url: str, model: str, **extra) -> Chat:
         think = m.get("reasoning_content") or m.get("reasoning") or ""
         usage = (res.get("usage") or {}) | {"thinking_chars": len(think)}
         usage["forced_close"] = int("limited time by the user" in think)  # hit a thinking cap
+        if res.get("provider"):  # OpenRouter: who served this call
+            usage["provider"] = res["provider"]
         return msg, usage
 
     return chat

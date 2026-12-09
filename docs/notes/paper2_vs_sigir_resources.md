@@ -87,14 +87,6 @@ Gaps 1–3 are the ones that decide. Gaps 4–5 are cheap hygiene that a reviewe
 
 MAKOR is far more rigorous than the typical accepted SIGIR resource paper on statistics, baselines, released models and contamination control, but it is weaker on the one thing those papers almost always have for LLM-built data: an outside human check with an agreement number, or a validation against real queries. Our own recount also shows the single-page qrels miss about half the gain, so acceptance probably turns on closing gaps 1–3, not on more results.
 
-## Fallback venues (SIGIR 2026 workshops; 2027's list is only set after the 15 Jan proposal deadline, and workshop papers are due ~17 Apr, after the 5 Apr notification)
+## Fallback venues (checked 2026-12-03; full table in commit 7948719)
 
-| Workshop (SIGIR 2026) | Topic | Archival? | Fit |
-|---|---|---|---|
-| **SynthIR**: First Workshop on Synthetic Content in IR Ecosystems | Evaluation validity, provenance and trust of AI-generated content in IR | Unclear: cited as "SIGIR 2026 Workshops" proceedings; submissions are short analysis notes | **Best topical fit.** An LLM-written benchmark, the right-values-wrong-pair failure, and the other-pages finding |
-| ReNeuIR: Fifth Workshop on Reaching Efficiency in Neural IR | Efficiency, cost and latency of neural IR | CEUR in 2024; 2026 publisher not confirmed; 6-page posters | Small trained stack vs APIs, $ per 1K queries |
-| EvalMG: Second Workshop on Evaluation of Multimodal Generation | Evaluating multimodal generation | Has a non-archival track (archival option unconfirmed) | Weak; only the visual-retriever failure |
-| AgentSearch: Indexing, Retrieval, and Ranking of AI Agents | Retrieval *of* agents | Non-archival | Poor fit despite the name |
-| Low-Resource Environments track (SIGIR 2025; a Low-Resource session at SIGIR 2026) | IR in low-resource settings | 2-page presentation proposals (2025) | Hebrew is mid-resource; weak |
-
-A workshop is a weaker fallback than an archival resource track: CIKM 2027 Resource track or SIGIR-AP 2027 (dates not checked). If the goal is an archival paper, they come before any workshop.
+An archival resource track (CIKM 2027 Resource or SIGIR-AP 2027, dates not checked) comes before any workshop. Among SIGIR 2026 workshops the best topical fit was SynthIR (synthetic content in IR, evaluation validity); ReNeuIR fits the cost angle. 2027's workshop list is set only after the 15 Jan proposal deadline, and workshop papers are due ~17 Apr, after the 5 Apr notification.

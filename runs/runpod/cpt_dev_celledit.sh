@@ -10,9 +10,12 @@
 # pulled back every POLL s into data/processed/cpt/dev16/, the pod terminated at the end, on
 # MAX_H, or on exit, plus the on-pod backstops.
 # Run: bash runs/runpod/cpt_dev_celledit.sh
-#   env: RUNS (the 7 runs), KEEP (every D60 condition), MAX_H (12),
+#   env: RUNS (the 7 runs; RUN@NN takes dose-NN, named RUN-dNN, D82), KEEP (every D60 condition), MAX_H (12),
 #        GPUS (NVIDIA L40S), CLOUD (COMMUNITY), POLL (300), REPO (LiranMazor/makor-cpt),
-#        ADAPTER (06b-s0, D70)
+#        ADAPTER (06b-s0, D70), INSTRUCT (1: also run the instruct model), OUT (local pull dir),
+#        HF_DATASET (LiranMazor/makor-cpt-dev16, private: each model's records are pushed there as
+#        soon as it finishes, so a dead laptop loses nothing; 2026-12-05 lost 4 models that way),
+#        HF_PATH (celledit: folder in HF_DATASET)
 # The ft-b embedder comes from HF (LiranMazor/makor-embed) on the pod, not over ssh.
 # Needs RUNPOD_API_KEY and HF_TOKEN in .env. Score: uv run python -m slim.eval.cpt_dev --celledit
 set -euo pipefail
@@ -21,9 +24,11 @@ RUNS=${RUNS:-raw-s0 raw-s1 raw-s2 synthetic-s0 synthetic-s1 synthetic-s2 placebo
 KEEP=${KEEP:-base,closed_book,small-consistent,small-isolated,large-consistent,removed,control}
 MAX_H=${MAX_H:-12} POLL=${POLL:-300} REPO=${REPO:-LiranMazor/makor-cpt}
 ADAPTER=${ADAPTER:-06b-s0}  # D70: the 0.6B seed-0 reranker
+INSTRUCT=${INSTRUCT:-1} HF_DATASET=${HF_DATASET:-LiranMazor/makor-cpt-dev16}
+HF_PATH=${HF_PATH:-celledit}
 source runs/runpod/pod.sh
 PROC=data/processed
-OUT=$PROC/cpt/dev16/celledit
+OUT=${OUT:-$PROC/cpt/dev16/celledit}
 ADIR=$PROC/rerank_adapter/$ADAPTER
 HFILES="data/dev_questions.csv data/dev_cross_company.csv $PROC/context_lines.jsonl $PROC/vision/md
   $PROC/pages $PROC/page_labels_ctx.csv $PROC/cell_edit/edits.jsonl
@@ -37,13 +42,18 @@ SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -
 pod_up "makor-cpt-dev-celledit-$(date +%m%d-%H%M)" "${GPUS:-NVIDIA L40S}" "${CLOUD:-COMMUNITY}" 1 150 "$MAX_H"
 echo "$POD" > "$OUT/pod_id"
 # shellcheck disable=SC2086  # file list
-tar czf - src/slim $HFILES | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app"
-grep -E '^HF_TOKEN=' .env | tr -d '\r' | "${SSH[@]}" "cat > /app/.env"
+SSH=(ssh -o ConnectTimeout=20 "${SSH[@]:1}")  # a hung connect must fail, not wait forever
+for try in 1 2 3; do
+  tar czf - src/slim $HFILES | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app" \
+    && break
+  echo "shipping failed (try $try)"; [ "$try" = 3 ] && exit 1; sleep 20
+done
+{ grep -E '^HF_TOKEN=' .env | tr -d '\r'; echo "HF_DATASET=$HF_DATASET"; } | "${SSH[@]}" "cat > /app/.env"
 "${SSH[@]}" "cat > /app/job.sh" <<'EOF'
 #!/usr/bin/env bash
-# on the pod: bash /app/job.sh "RUNS" REPO MAX_H KEEP ADIR
+# on the pod: bash /app/job.sh "RUNS" REPO MAX_H KEEP ADIR INSTRUCT HF_PATH
 set -uo pipefail
-RUNS=$1 REPO=$2 MAX_H=$3 KEEP=$4 ADIR=$5
+RUNS=$1 REPO=$2 MAX_H=$3 KEEP=$4 ADIR=$5 INSTRUCT=$6 HF_PATH=$7
 step() { echo "[$(date -u +%FT%TZ)] $*"; }
 cd /app
 set -a; . ./.env; set +a
@@ -109,30 +119,46 @@ celledit() {  # one retry; a failed try is kept as NAME.tryN
   done
   return 1
 }
-if [ ! -f /out/marks/instruct ]; then
-  step "celledit: instruct"; celledit instruct Qwen/Qwen3.5-4B && touch /out/marks/instruct
+push() {  # NAME: this model's records to the private HF dataset as soon as it finishes
+  for t in 1 2 3; do
+    /venv/bin/python -c "import sys
+from huggingface_hub import HfApi
+HfApi().upload_folder(repo_id=sys.argv[1], repo_type='dataset', folder_path='/out/celledit',
+    path_in_repo=sys.argv[3], allow_patterns=[sys.argv[2] + '/*', sys.argv[2] + '.log'],
+    commit_message='dev16 celledit ' + sys.argv[2])" "$HF_DATASET" "$1" "$HF_PATH" > /out/push.log 2>&1 \
+      && { step "$1: pushed to $HF_DATASET"; return 0; }
+    sleep 30
+  done
+  step "$1: HF push FAILED"; tail -5 /out/push.log
+}
+if [ "$INSTRUCT" = 1 ] && [ ! -f /out/marks/instruct ]; then
+  step "celledit: instruct"
+  celledit instruct Qwen/Qwen3.5-4B && touch /out/marks/instruct && push instruct
 fi
-for run in $RUNS; do
+for spec in $RUNS; do
+  src=${spec%@*} dose=16 run=$spec
+  case $spec in *@*) dose=${spec#*@} run="$src-d$dose";; esac
   [ -f "/out/marks/$run" ] && continue
   step "$run: download"
   if ( set -e
     /venv/bin/python -c "import sys; from huggingface_hub import snapshot_download
-snapshot_download(sys.argv[1], allow_patterns=[sys.argv[2] + '/dose-16/*'], local_dir='/models')" \
-      "$REPO" "$run"
+snapshot_download(sys.argv[1], allow_patterns=[sys.argv[2] + '/*'], local_dir='/models')" \
+      "$REPO" "$src/dose-$dose"
     step "$run: chat vector"
-    PYTHONPATH=src python -m slim.train.chat_vector --cpt "/models/$run/dose-16" \
+    PYTHONPATH=src python -m slim.train.chat_vector --cpt "/models/$src/dose-$dose" \
       --out /models/chat > "/out/chat/$run.log" 2>&1
-    rm -rf "/models/$run"
+    rm -rf "/models/$src"
     step "$run: celledit"; celledit "$run" /models/chat
-  ); then touch "/out/marks/$run"; step "$run: done"; else step "$run: FAILED"; fi
+  ); then touch "/out/marks/$run"; step "$run: done"; push "$run"; else step "$run: FAILED"; fi
   rm -rf /models
 done
+cleanup
 step "all done"
 touch /out/JOB_DONE
 sleep 1800  # the laptop pulls and terminates first; this is the backstop
 selfremove
 EOF
-"${SSH[@]}" "setsid nohup bash /app/job.sh '$RUNS' '$REPO' '$MAX_H' '$KEEP' '$ADIR' > /out/job.log 2>&1 < /dev/null &"
+"${SSH[@]}" "setsid nohup bash /app/job.sh '$RUNS' '$REPO' '$MAX_H' '$KEEP' '$ADIR' '$INSTRUCT' '$HF_PATH' > /out/job.log 2>&1 < /dev/null &"
 echo "job started detached on pod $POD; pulling /out every ${POLL}s"
 
 pull() { "${SSH[@]}" "cd /out && tar czf - ." 2>/dev/null | tar xzf - -C "$OUT" 2>/dev/null; }

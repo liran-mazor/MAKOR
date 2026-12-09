@@ -1,0 +1,36 @@
+# SFT teacher data (D27, phase 5 step 4): Qwen3.6-27B through the frozen harness on the SFT
+# practice pool, correct episodes kept, kept turns re-scored in the student's template with top-k
+# teacher logprobs. Code: src/slim/train/sft_teacher.py. Plan: docs/notes/sft_teacher_run.md.
+# Run: bash runs/runpod/sft_teacher.sh configs/sft/teacher.yaml
+name: sft-teacher-v1
+teacher: Qwen/Qwen3.6-27B
+teacher_revision: 1cda14dd71a3f47115850eb790f416f165da1cb5   # main on 2026-12-09
+student: Qwen/Qwen3.5-4B
+student_revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06 (configs/p3)
+pool: data/processed/sft_questions/pool.jsonl                 # 8,079 questions, read only
+seed: 0
+# the D27 contest's sampling for this model (model card, thinking/general set, checked 2026-12-07)
+sampling: {temperature: 1.0, top_p: 0.95, top_k: 20, presence_penalty: 0.0}
+
+generate:
+  budget: b512          # D66 frozen thinking cap, as the contest
+  max_tokens: 4096      # harness_job CFG
+  max_len: 65536        # harness_job CFG; a call past it fails the episode (counted as lost)
+  workers: 32           # concurrent episodes = vLLM --max-num-seqs
+  gpu_mem: 0.92
+  shard: 250            # episodes per pushed shard (a dead pod loses at most one open shard)
+  gate_after: 250       # budget gate: after this many episodes, project the whole run...
+  max_hours: 16         # ...and stop (shards kept) if it would take longer than this
+
+keep:
+  require_cited_ok: false   # brief: answer match only; the report also counts the cited_ok keep
+
+score:
+  top_k: 64             # see the note: covers the sampling support (top_k 20) with headroom
+  targets: clean        # turns with a tool call and no error / rejected answer in its results
+  max_len: 65536
+  gpu_mem: 0.90
+  shard: 250            # kept episodes per score shard
+  group: 16             # episodes scored together, turn by turn, so their history stays cached
+  prefix_cache: true    # self-checked on the first group against a no-cache pass
+  check_top1: 0.98      # top-1 agreement below this turns the prefix cache off

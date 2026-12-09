@@ -52,7 +52,7 @@ The CI's lower bound is above 0, so by the declared rule: **pipeline bias confir
 | OpenAI text-embedding-3-large | 0.640 | 0.659 | 0.548 |
 
 **Odd things (for Liran to discuss before anything goes into FINDINGS)**
-- **P is harder for everyone except MAKOR.** The 14 untrained systems lose 5.8 pts on average from A to P (1.5 pts from D to P); MAKOR-Embed gains 3.2. BM25 drops most (0.922 → 0.807), which fits the prompt's "do not copy the row label" rule: fewer shared words with the page.
+- **P is harder for nearly everyone except MAKOR.** The 14 untrained systems lose 5.8 pts on average (13 of 14 lower; Titan v2 +0.3) from A to P (1.5 pts from D to P); MAKOR-Embed gains 3.2. BM25 drops most (0.922 → 0.807), which fits the prompt's "do not copy the row label" rule: fewer shared words with the page.
 - **On P, MAKOR-Embed alone (0.950) beats every reranker on its own hybrid top 20 except MAKOR-Rerank.** The hybrid list mixes in BM25, which is weak on P; on A and D the rerankers win. So part of the P gap is BM25's drop, not only the embedder's gain.
 - **The primary clears 0 by half a point.** Δ = +9.1 with a lower bound of 0.5; a few reports drive the width (6 questions per report on P).
 - **The writers saw different page text than in D52.** P's writers read the released dev corpus text (context line + heading + page + vision text); the 2024 writers read the Docling page only. The context lines were also written by Claude Haiku, so a P question can echo a context line that MAKOR-Embed indexes. Declared ("pages and page text: the released dev corpus"), but a second Haiku-written source the training questions did not have.

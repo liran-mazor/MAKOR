@@ -14,8 +14,9 @@ correct is enough for unanswerable questions, as harness.tags counts a pass), an
 """
 
 import json
+import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from slim.eval.cpt_lr import (
@@ -547,6 +548,255 @@ def format_report(log_wandb: bool) -> dict:
     return res
 
 
+def prose_share(recs: list[dict]) -> dict[str, float]:
+    """Per question: share of assistant turns that hold no tool call (the habit measure)."""
+    out = {}
+    for r in recs:
+        turns = [m for m in r["messages"] if m["role"] == "assistant"]
+        out[r["id"]] = sum(not m.get("tool_calls") for m in turns) / max(len(turns), 1)
+    return out
+
+
+def forced_report(log_wandb: bool, tag: str = "forced") -> dict:
+    """Exploratory (EVAL_PROTOCOL "Forced tool calls"): instruct and the synthetic arm, each run
+    forced and unforced on the same dev questions. Accuracy counts lost episodes as wrong (as the
+    main check). Per arm (seeds averaged per item): forced level, forced - unforced, forced
+    synthetic - forced instruct, and the difference in differences, paired bootstrap over items.
+    tag: the run folder (forced = run 1; forced2 = rerun with a larger max_len and the HTTP
+    error body of every failed policy call in NAME.errors.jsonl)."""
+    from slim.eval.harness import dev_set
+
+    qtype = {q["id"]: q["type"] for q in dev_set()}
+    load = lambda p: [json.loads(x) for x in p.open(encoding="utf-8") if x.strip()]  # noqa: E731
+    models = ["instruct", *ARMS["synthetic"]]
+    base = DIR / tag
+    F, U, P, PU, E = {}, {}, {}, {}, {}
+    for m in models:
+        fp = base / tag / m / "b512-s0.jsonl"
+        if not fp.exists():
+            print("missing forced", m, file=sys.stderr)
+            continue
+        fr, ur = load(fp), load(DIR / "harness" / m / "b512-s0.jsonl")
+        F[m], U[m] = per_question(fr, qtype), per_question(ur, qtype)
+        P[m], PU[m] = prose_share(fr), prose_share(ur)
+        ep = base / tag / f"{m}.errors.jsonl"
+        if ep.exists():  # cause per failed call: status + the error message with numbers masked
+            E[m] = Counter()
+            for e in load(ep):
+                try:
+                    msg = json.loads(e["body"])["error"]["message"]
+                except (ValueError, KeyError, TypeError):
+                    msg = e["body"]
+                E[m][f"{e['code']}: {re.sub(r'[0-9]+', 'N', str(msg))[:160]}"] += 1
+    acc = lambda q: {i: q[i]["accuracy"] for i in q}  # noqa: E731
+    fail = lambda q: {i: q[i]["failed"] for i in q}  # noqa: E731
+
+    def boot(a: dict, b: dict) -> dict:
+        ids = sorted(set(a) & set(b))
+        return paired_boot([a[i] for i in ids], [b[i] for i in ids])
+
+    def mean(d: dict) -> float:
+        return sum(d.values()) / max(len(d), 1)
+
+    res = {}
+    for m in F:
+        res[m] = {"forced_acc": mean(acc(F[m])), "unforced_acc": mean(acc(U[m])),
+                  "forced_minus_unforced": boot(acc(U[m]), acc(F[m])),
+                  "forced_failed": mean(fail(F[m])), "unforced_failed": mean(fail(U[m])),
+                  "forced_prose_turns": mean(P[m]),
+                  "unforced_prose_turns": mean(PU[m])}  # fmt: skip
+        if m in E:
+            res[m]["errors"] = dict(E[m].most_common())
+    syn = [m for m in ARMS["synthetic"] if m in F]
+    if "instruct" in F and syn:
+        fs = seed_mean([F[m] for m in syn])
+        us = seed_mean([U[m] for m in syn])
+        fi, ui = acc(F["instruct"]), acc(U["instruct"])
+        did_a = {i: ui[i] - acc(us)[i] for i in ui if i in acc(us)}
+        did_b = {i: fi[i] - acc(fs)[i] for i in fi if i in acc(fs)}
+        res["arm/synthetic"] = {
+            "seeds": syn, "forced_acc": mean(acc(fs)), "unforced_acc": mean(acc(us)),
+            "forced_minus_unforced": boot(acc(us), acc(fs)),
+            "forced_syn_minus_forced_inst": boot(fi, acc(fs)),
+            "unforced_syn_minus_unforced_inst": boot(ui, acc(us)),
+            # gap closed by forcing: (unforced gap) - (forced gap), > 0 = forcing closes it
+            "gap_closed": boot(did_b, did_a),
+            "forced_failed": mean(fail(fs)), "unforced_failed": mean(fail(us)),
+        }  # fmt: skip
+    (base / "forced_report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    pc = lambda d: f"{100 * d['mean']:+.1f} ({100 * d['lo']:+.1f} – {100 * d['hi']:+.1f})"  # noqa: E731
+    for k, v in res.items():
+        line = f"{k} | forced {100 * v['forced_acc']:.1f} | unforced {100 * v['unforced_acc']:.1f}"
+        line += f" | forced-unforced {pc(v['forced_minus_unforced'])}"
+        line += f" | lost {100 * v['forced_failed']:.1f} vs {100 * v['unforced_failed']:.1f}"
+        if "forced_prose_turns" in v:
+            line += f" | prose turns {100 * v['forced_prose_turns']:.1f} vs "
+            line += f"{100 * v['unforced_prose_turns']:.1f}"
+        if "gap_closed" in v:
+            line += f" | forced syn-inst {pc(v['forced_syn_minus_forced_inst'])}"
+            line += f" | unforced syn-inst {pc(v['unforced_syn_minus_unforced_inst'])}"
+            line += f" | gap closed {pc(v['gap_closed'])}"
+        print(line)
+        for cause, n in v.get("errors", {}).items():
+            print(f"    {n} x {cause}")
+    if log_wandb:
+        import wandb
+        from slim.eval.track import load_env, run_id
+
+        load_env()
+        code = (base / "code.diff").read_text(encoding="utf-8").splitlines()[0].lstrip("# ")
+        w = wandb.init(entity="liranm-slim", project="makor-cpt", group="dev16", job_type="eval",
+                       id=run_id(f"cpt-dev16-{tag}", json.dumps(res, sort_keys=True)),
+                       name=f"cpt-dev16-{tag}", resume="allow",
+                       config={"sha": code, "exploratory": True, "tool_choice": "required",
+                               "harness": "b512, grep search, all dev questions, k=1, JAIL=0",
+                               "unforced": "cpt-dev16 (harness/)", "n_boot": N_BOOT,
+                               "seed": SEED})  # fmt: skip
+        w.summary.update(flatten(res))
+        rows = [[m, i, F[m][i]["accuracy"], U[m][i]["accuracy"], F[m][i]["failed"],
+                 P[m].get(i), PU[m].get(i)] for m in F for i in sorted(F[m])]  # fmt: skip
+        w.log({"per_question": wandb.Table(columns=["model", "id", "forced_acc", "unforced_acc",
+               "forced_failed", "forced_prose", "unforced_prose"], data=rows)})  # fmt: skip
+        w.finish()
+        print("W&B forced run:", w.id)
+    return res
+
+
+DOSE = DIR / "dose"  # D82 dose curve on dev: cpt_dev_celledit.sh RUNS=raw-sN@NN, pods a and b
+PHOENIX_DEV = ("phoenix_2025_FY", "phoenix_2026_Q1", "phoenixfin_2026_Q2")  # in the corpus (D78)
+
+
+def dose_report(log_wandb: bool) -> dict:
+    """D82 dose curve (exploratory) on dev cell edits, one pass per model. Per item, F = follow on
+    the small consistent edit minus control flip (D62's cite gap); usable = base run sticks for
+    both the CPT model and dose 0 (instruct), the D90 filter for one pass. Per dose: mean over
+    items of F(CPT) - F(dose 0), each item averaged over the seeds where it is usable; a cluster
+    bootstrap over reports, seen and unseen resampled separately. Seen on dev = the issuer's Q3
+    2026 report is in the corpus (data/test_split.csv; it reprints prior-period figures), since
+    only 3 dev filings are themselves in the corpus (report-seen items are counted). Slope: the
+    per-dose means against log2(passes + 1) on raw seed 0, the same report draw at every dose."""
+    import csv
+    import math
+    import random
+
+    q = {r["id"]: Path(r["file"]).stem for r in csv.DictReader(
+        (ROOT / "data" / "dev_questions.csv").open(encoding="utf-8-sig"))}  # fmt: skip
+    split = csv.DictReader((ROOT / "data" / "test_split.csv").open(encoding="utf-8-sig"))
+    seen_iss = {r["company"] for r in split if r["slice"] == "seen"}
+    load = lambda p: [json.loads(x) for x in p.open(encoding="utf-8") if x.strip()]  # noqa: E731
+    ce = DIR / "celledit" / "celledit"
+    path = {(0, "s0"): ce / "instruct" / "celledit-s0.jsonl"}
+    for s in ("s0", "s1", "s2"):
+        path[16, s] = ce / f"raw-{s}" / "celledit-s0.jsonl"
+        for d in (1, 2, 4, 8):
+            for pod in ("a", "b"):
+                p = DOSE / pod / "celledit" / f"raw-{s}-d{d:02d}" / "celledit-s0.jsonl"
+                if p.exists():
+                    path[d, s] = p
+    F = lambda u: u["small-consistent"] - u["control_flip"]  # noqa: E731
+    ok = lambda u: "small-consistent" in u and "control_flip" in u  # noqa: E731
+    inst = {i: F(u) for i, u in celledit_items(load(path[0, "s0"])).items() if ok(u)}
+    diff: dict[tuple[int, str], dict[str, float]] = {}
+    for (d, s), p in path.items():
+        if d:
+            it = celledit_items(load(p))
+            diff[d, s] = {i: F(u) - inst[i] for i, u in it.items() if ok(u) and i in inst}
+    doc = lambda i: q[i]  # noqa: E731
+    group = lambda i: "seen" if doc(i).rsplit("_", 2)[0] in seen_iss else "unseen"  # noqa: E731
+    reports = {g: sorted({doc(i) for i in inst if group(i) == g}) for g in ("seen", "unseen")}
+    rng = random.Random(SEED)
+    draws = [{g: [rs[rng.randrange(len(rs))] for _ in rs] for g, rs in reports.items()}
+             for _ in range(N_BOOT)]  # fmt: skip
+
+    def stats(per_item: dict[str, float], draw: dict[str, list[str]] | None) -> dict:
+        by = defaultdict(list)
+        for i, v in per_item.items():
+            by[doc(i)].append(v)
+        out = {}
+        for g, rs in reports.items():
+            vals = [v for r in (draw[g] if draw else rs) for v in by.get(r, [])]
+            out[g] = sum(vals) / len(vals) if vals else float("nan")
+        alls = [v for g in reports for r in (draw[g] if draw else reports[g])
+                for v in by.get(r, [])]  # fmt: skip
+        out["all"] = sum(alls) / len(alls) if alls else float("nan")
+        out["seen_minus_unseen"] = out["seen"] - out["unseen"]
+        return out
+
+    def ci(point: dict, boots: list[dict]) -> dict:
+        res = {}
+        for k, v in point.items():
+            b = sorted(x[k] for x in boots if not math.isnan(x[k]))
+            res[k] = {"mean": v, "lo": b[int(0.025 * len(b))] if b else None,
+                      "hi": b[min(len(b) - 1, int(0.975 * len(b)))] if b else None}  # fmt: skip
+        return res
+
+    def combine(seeds: list[str], d: int) -> dict[str, float]:
+        have = [diff[d, s] for s in seeds if (d, s) in diff]
+        ids = {i for h in have for i in h}
+        return {i: sum(h[i] for h in have if i in h) / sum(i in h for h in have) for i in ids}
+
+    res = {"dose0": {"usable": len(inst), "reports": {g: len(r) for g, r in reports.items()},
+                     "seen_items": sum(group(i) == "seen" for i in inst),
+                     "report_seen_items": sum(doc(i) in PHOENIX_DEV for i in inst)}}  # fmt: skip
+    for d in (1, 2, 4, 8, 16):
+        for name, seeds in (("seed0", ["s0"]), ("seeds", ["s0", "s1", "s2"])):
+            have = [s for s in seeds if (d, s) in diff]
+            if not have or (name == "seeds" and len(have) < 2):
+                continue
+            per = combine(have, d)
+            res[f"dose{d:02d}/{name}"] = ci(stats(per, None), [stats(per, w) for w in draws]) | {
+                "usable": len(per), "seeds_run": have,
+                "seen_items": sum(group(i) == "seen" for i in per),
+                "report_seen_items": sum(doc(i) in PHOENIX_DEV for i in per)}  # fmt: skip
+    ds = [d for d in (1, 2, 4, 8, 16) if (d, "s0") in diff]
+    if len(ds) >= 2:
+        xs = [0.0] + [math.log2(d + 1) for d in ds]
+
+        def slope(draw: dict | None) -> dict:
+            pts = [stats(combine(["s0"], d), draw) for d in ds]
+            out = {}
+            for k in ("all", "seen_minus_unseen"):
+                ys = [0.0] + [p[k] for p in pts]  # dose 0 minus itself
+                mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+                out[k] = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sum(
+                    (x - mx) ** 2 for x in xs
+                )
+            return out
+
+        res["slope_seed0"] = ci(slope(None), [slope(w) for w in draws]) | {"doses": ds}
+    (DOSE / "dose_report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
+    pc = lambda v: f"{100 * v['mean']:+.1f} ({100 * v['lo']:+.1f} – {100 * v['hi']:+.1f})"  # noqa: E731
+    print(f"dose 0 | usable {res['dose0']['usable']} | seen {res['dose0']['seen_items']} | "
+          f"report-seen {res['dose0']['report_seen_items']}")  # fmt: skip
+    for k, v in res.items():
+        if k.startswith("dose") and k != "dose0":
+            print(f"{k} | usable {v['usable']} (seen {v['seen_items']}, report-seen "
+                  f"{v['report_seen_items']}) | F-F0 all {pc(v['all'])} | "
+                  f"seen {pc(v['seen'])} | unseen {pc(v['unseen'])} | "
+                  f"seen-unseen {pc(v['seen_minus_unseen'])}")  # fmt: skip
+    if "slope_seed0" in res:
+        v = res["slope_seed0"]
+        print(f"slope per log2(passes+1), seed 0 | all {pc(v['all'])} | "
+              f"seen-unseen {pc(v['seen_minus_unseen'])}")  # fmt: skip
+    if log_wandb:
+        import wandb
+        from slim.eval.track import load_env, run_id
+
+        load_env()
+        w = wandb.init(entity="liranm-slim", project="makor-cpt", group="dev16", job_type="eval",
+                       id=run_id("cpt-dev-dose", json.dumps(res, sort_keys=True)),
+                       name="cpt-dev-dose", resume="allow",
+                       config={"test": "D82 dose curve, dev cell edit (D60), r3 search + 0.6B "
+                               "reranker 06b-s0, b512, k=1, JAIL=0", "exploratory": True,
+                               "dose16": "cpt-dev16-celledit d352523afadc",
+                               "seen": "issuer's Q3 2026 report in the corpus",
+                               "n_boot": N_BOOT, "seed": SEED})  # fmt: skip
+        w.summary.update(flatten(res))
+        w.finish()
+        print("W&B dose run:", w.id)
+    return res
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     if sys.argv[1:2] == ["format-prompts"]:
@@ -557,6 +807,11 @@ if __name__ == "__main__":
         format_report("--wandb" in sys.argv[1:])
     elif "--celledit" in sys.argv[1:]:
         celledit_report("--wandb" in sys.argv[1:])
+    elif "--forced" in sys.argv[1:]:
+        a = sys.argv[1:]
+        forced_report("--wandb" in a, a[a.index("--tag") + 1] if "--tag" in a else "forced")
+    elif "--dose" in sys.argv[1:]:
+        dose_report("--wandb" in sys.argv[1:])
     elif "--inject" in sys.argv[1:]:
         inject_report("--wandb" in sys.argv[1:])
     else:

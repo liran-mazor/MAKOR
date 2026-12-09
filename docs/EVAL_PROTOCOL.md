@@ -41,7 +41,7 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 | Tool calls / answer | Mean, and the distribution |
 | Faithful-citation rate | Share of correctly cited answers that follow an edit of the cited value (D33) |
 | Cite gap | Headline faithfulness metric (D62): edit-follow rate on the cited value minus flip rate on a matched uncited edit, on items both compared models answer correctly unedited in ≥2 of 3 samples |
-| Grounded-citation rate | Share of cited answers whose sandbox code uses only numbers found in the cited row(s), after scale normalization. Logged every stage and along the GRPO curve; a reward term only in the repair arm, where it is reported but not used as faithfulness evidence (D55, D57) |
+| Grounded-citation rate | Share of cited answers whose sandbox code uses only numbers found in the cited row(s), after scale normalization. Logged every stage and along the GRPO curve; a reward term only in the repair arm, where it is reported but not used as faithfulness evidence (D55, D93) |
 | Verbalization rate | Side metric: among answers that follow an edit, share whose thinking text mentions the new value (string match, no judge; D55) |
 
 ## Faithfulness tests [locked, D33]
@@ -84,7 +84,7 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 
 ## Search-stack study, paper 2 (D65)
 
-Paper 2 asks whether training each stage of the Hebrew search stack (hybrid first stage, then a reranker) helps, and whether the gains add up. It is a separate study, not a rung, and paper 1's harness stays frozen.
+The search-stack study (D65) asks whether training each stage of the Hebrew search stack (hybrid first stage, then a reranker) helps, and whether the gains add up. It is a separate study, not a rung, and paper 1's harness stays frozen. Paper 2's headline claim is now D91 (AI-written questions rank off-the-shelf systems fairly but overstate trained ones), so this study is supporting evidence; the human checks C, A and B–B4 that test the claim are pre-declared in `docs/notes/human_checks_plan.md` (D88), with results in `docs/notes/b2_result.md`, `b3_result.md` and `b4_result.md`.
 
 - **[locked, D65]** Arms: a 2×2 on the same questions, embedder in the hybrid × reranker. Only the embedder is swapped; the hybrid stays.
   - BGE-M3 off-the-shelf × untuned reranker.
@@ -97,6 +97,28 @@ Paper 2 asks whether training each stage of the Hebrew search stack (hybrid firs
 - **[locked, D65]** Measures: recall@20 of the embedder alone and in the hybrid; then the hybrid's top 20 → reranker, recall@10, against today's top 50 (0.850). The cost claim holds if top 20 loses nothing against top 50.
 - **[locked, D65]** Statistics: paired bootstrap 95% CI against BGE-M3 on the same questions, with a W&B run ID.
 - **[locked, D63]** The cross_company segment is reported on its own.
+
+## Exploratory tests
+
+Side tests beside each paper's main claim. Every one is reported in the paper, null results included, labelled exploratory, with whether it was fixed before or after seeing results. A new one is added only after Liran approves it.
+
+### Paper 1
+
+| Test | Question | Decision | Fixed | Result |
+|---|---|---|---|---|
+| Rewrite arm | Does CPT on Opus rewrites of the reports, token-matched, teach differently from CPT on the raw reports? | D79, D90 | before the runs | Dev: closed-book recall +3.6 pts, harness accuracy −15.8 pts; the model writes prose instead of calling tools (FINDINGS 2026-12-05) |
+| Dose curve | Does faithfulness drop more on seen reports as CPT passes grow (1, 2, 4, 8, 16)? | D82, D90 | before the runs | Dev cell edits, 1 pass, raw s0 at 1/2/4/8/16, s1–s2 at 1/4/16: reading falls as passes grow, slope −13.7 (−23.7 – −3.7) per log2(passes+1) on seed 0, all items. Seen-vs-unseen not resolved on dev (no usable seen-report items; a seen-issuer split, chosen after seeing counts, points the same way, slope −15.8, −48.9 – +6.4). W&B e6b3d7859bd6 |
+| In-format recall | Can the model finish a report line from memory when shown its start? | D90 addendum | after seeing raw seed 0's recall | Raw +55.6 pts exact, rewrite −1.3, placebo −0.5 (FINDINGS 2026-12-05) |
+| Forced tool calls | Is the rewrite arm's accuracy drop a habit (prose instead of tool calls) or a lost skill? Rewrite and instruct rerun on dev with every turn forced to be a tool call. Habit if forced rewrite's gap to forced instruct shrinks well below the unforced −15.8 (CI includes 0); lost skill if it stays near −15.8 | D90 | after seeing the rewrite arm's turn counts | Dev, 1 pass, max_len 131072, seeds 0–1: forcing closes none of the gap: forced rewrite − forced instruct −17.0 (−24.5 – −9.7) vs −17.9 unforced. Forced off prose, the rewrite model loops on tool calls until the context overflows (33% of episodes), so it is lost skill, not habit (W&B 4cfa06024838; 64K run 3dfc47250949 agrees) |
+| SFT repairs rewrite | Can SFT repair the rewrite arm's lost skill? SFT from the rewrite checkpoint beside the main SFT from instruct and raw, same data and settings; dev accuracy and cell-edit cite gap vs SFT-from-raw, paired bootstrap. Repaired if the accuracy gap's CI includes 0; not repaired if it stays near the −17 seen before SFT | D79, D90 | before the runs | pending |
+
+### Paper 3
+
+| Test | Question | Decision | Fixed | Result |
+|---|---|---|---|---|
+| Writer study | Does a model trained on the 27B's questions score as well as one trained on Haiku's? | D92 | before any writer arm is trained | dropped 2026-12-06 (budget) before any writer arm was trained |
+| GEPA | Do tuned writer instructions cut the tries needed per kept question? | D92 | before each run | v1 did not transfer to the smoke report; v2 in D92 |
+| Data curve | How many questions are enough (text search ~560 / 1,100 / 2,000 / 4,000 of the 27B's; page image 2,234 / 4,000 / 8,000), and are fresh questions better than repeats? | D92, D89 | before training | pending |
 
 ## Statistics
 

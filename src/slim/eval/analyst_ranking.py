@@ -1361,8 +1361,67 @@ def b4_overlap_wandb() -> None:
     print(f"W&B run {rid}")
 
 
+def clean_tau() -> None:
+    """Post hoc: tau-b and per-system direction without any system that uses a MAKOR model.
+    Four 'untrained' rerankers read the MAKOR-Embed hybrid top 20, so they are dropped too."""
+    names = list(SYSTEMS)
+    uses = {n for n in names if n in TRAINED or "MAKOR" in n}
+    sets = {"all_16": list(range(len(names))),
+            "without_trained": [i for i, n in enumerate(names) if n not in TRAINED],
+            "no_makor_parts": [i for i, n in enumerate(names) if n not in uses]}  # fmt: skip
+    hq, held = _held_rankings()
+    han = analyst()
+    dan, dai = _dev_sets()
+    dev = _dev_rankings(dan + dai)
+    dev_an = {n: [{q["id"]: r[q["id"]] for q in dan} for r in v] for n, v in dev.items()}
+    dev_ai = {n: [{q["id"]: r[q["id"]] for q in dai} for r in v] for n, v in dev.items()}
+    Ha = np.concatenate([_hitmat(_analyst_rankings(han), han, names),
+                         _hitmat(dev_an, dan, names)], 1)  # fmt: skip
+    Hb = np.concatenate([_hitmat(held, hq, names), _hitmat(dev_ai, dai, names)], 1)
+    ra = np.array([q["filing"] for q in han + dan])
+    rb = np.array([q["filing"] for q in hq + dai])
+    p = _p_qs()
+    Hp = _hitmat(_p_rankings(p), p, names)
+    Hd = _hitmat(dev_an, dan, names)
+    rp, rd = (np.array([q["filing"] for q in s]) for s in (p, dan))
+    keep = sets["no_makor_parts"]
+    res = {"note": "post hoc; drops every system with a MAKOR component",
+           "dropped": sorted(uses),
+           "b2_tau": {k: _tau_boot(Ha, Hb, ra, rb, v) for k, v in sets.items()},
+           "b4_tau": {k: _tau_boot(Hp, Hd, rp, rd, v) for k, v in sets.items()},
+           "b2_higher_on_analyst": f"{int((Ha[keep].mean(1) > Hb[keep].mean(1)).sum())}"
+                                   f"/{len(keep)}",
+           "b4_harder_on_pipeline": f"{int((Hp[keep].mean(1) < Hd[keep].mean(1)).sum())}"
+                                    f"/{len(keep)}",
+           "b4_mean_drop": round(float((Hp[keep] - 0).mean() - Hd[keep].mean()), 4)}  # fmt: skip
+    (A / "clean_tau.json").write_text(json.dumps(res, indent=1), "utf-8")
+    print(json.dumps(res, indent=1))
+
+
+def clean_tau_wandb() -> None:
+    import wandb as wb
+    from slim.eval.track import ENTITY, load_env, run_id
+
+    load_env()
+    res = json.loads((A / "clean_tau.json").read_text(encoding="utf-8"))
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    rid = run_id("clean_tau", PSHA, DSHA, commit.strip())
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid, name="human-checks/clean-tau",
+                  group="human-checks", tags=["b2", "b4", "dev", "post-hoc"], resume="allow",
+                  config={"commit": commit.strip(), "seed": 0, "boot": 10000})  # fmt: skip
+    flat = {}
+    for t in ("b2_tau", "b4_tau"):
+        for k, v in res[t].items():
+            flat |= {f"{t}/{k}": v["tau_b"], f"{t}/{k}/lo": v["ci95_clustered"][0],
+                     f"{t}/{k}/hi": v["ci95_clustered"][1]}  # fmt: skip
+    run.summary.update(flat)
+    run.finish()
+    print(f"W&B run {rid}")
+
+
 if __name__ == "__main__":
     cmds = {"prep": prep, "api": api, "cands": cands, "report": report, "wandb": wandb,
+            "clean_tau": clean_tau, "clean_tau_wandb": clean_tau_wandb,
             "b4_overlap": b4_overlap, "b4_overlap_wandb": b4_overlap_wandb,
             "b2_prep": b2_prep, "b2_api": b2_api, "b2_cands": b2_cands,
             "b2_report": b2_report, "b2_wandb": b2_wandb, "b3_api": b3_api,

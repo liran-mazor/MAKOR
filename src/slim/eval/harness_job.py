@@ -4,9 +4,13 @@
 # (runs/runpod/harness.sh). Variants: "base" (frozen harness), "abstain" (round 1's "three empty
 # searches" rule), "top10" (10 search results, not 5), "split" (top10 plus a rule to search for
 # each number separately), the thinking budgets (think0, b512, b2048) and "celledit" (D60).
+import atexit
 import faulthandler
 import json
+import os
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +31,22 @@ MODELS = {  # policy model -> its vLLM flags (D54)
     "hebatron": ["HebArabNlpProject/Hebatron", "--reasoning-parser", "nemotron_v3",
                  "--tool-call-parser", "qwen3_coder"],
 }  # fmt: skip
+# API policies (D27 teacher contest, 2026-12-07): served over OpenRouter, not vLLM, grep search
+# only (no GPU). One pinned provider endpoint, no fallbacks, every sent parameter honoured.
+# Sampling: the model card's thinking/general set (checked 2026-12-07); min_p 0.0 is the default,
+# not sent, as the pinned endpoint does not list it. b512 maps to reasoning.max_tokens (the
+# provider may not honour it; the run logs reasoning tokens). Calls whose prompt + max_tokens
+# exceed max_len fail the question, as vLLM's 400 does on the GPU runs. Spend stops at API_CAP.
+API = {"qwen3.6-27b": {"model": "qwen/qwen3.6-27b", "provider": "chutes/fp8",
+                       "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 20,
+                                    "presence_penalty": 0.0}},
+       # model card's thinking set (checked 2026-12-08); its card has one set, not general/coding
+       "qwen3.5-397b": {"model": "qwen/qwen3.5-397b-a17b", "provider": "deepinfra/fp8",
+                        "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20,
+                                     "min_p": 0.0, "presence_penalty": 0.0}}}  # fmt: skip
+API_URL = "https://openrouter.ai/api/v1"
+API_CAP = float(os.environ.get("MAKOR_API_CAP_USD", "4"))
+API_USE = {"usd": 0.0, "calls": 0, "retries": 0, "reasoning_tokens": 0, "providers": {}}
 HEBATRON = {"temperature": 0.7, "top_p": 0.9}  # model-card sampling (checked 2026-12-05)
 BIG_MEM = {"hebatron": (0.75, 0.15)}  # policy, reranker GPU share on a 141 GB H200
 # Gemma 4's model-card sampling, one set for every use (checked 2026-11-30). Thinking is off
@@ -95,19 +115,119 @@ def merge_reranker(base: str, adapter: str, out: Path) -> None:
     tok.save_pretrained(out)
 
 
+_SERVERS: list[subprocess.Popen] = []  # every vLLM this process started; killed on any exit
+
+
+def _stop_servers() -> None:
+    for srv in _SERVERS:
+        if srv.poll() is None:
+            srv.terminate()
+    for srv in _SERVERS:
+        try:
+            srv.wait(30)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    _SERVERS.clear()
+
+
+atexit.register(_stop_servers)  # an exception out of job() still stops the servers
+
+
+class _Watchdog:
+    """No record for HANG_S: dump every thread's stack, stop our vLLM servers, exit.
+    Replaces faulthandler's exit=True, which skipped cleanup and left both servers up, so the
+    next job scored against the old model (inject pod, 2026-12-05 12:01Z)."""
+
+    def __init__(self) -> None:
+        self.t, self.on = time.time(), True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def kick(self) -> None:
+        self.t = time.time()
+
+    def stop(self) -> None:
+        self.on = False
+
+    def _run(self) -> None:
+        while self.on:
+            time.sleep(30)
+            if self.on and time.time() - self.t > HANG_S:
+                print(f"hang: no record for {HANG_S}s", flush=True)
+                faulthandler.dump_traceback(all_threads=True)
+                _stop_servers()
+                sys.stdout.flush()
+                os._exit(1)
+
+
 def serve(args: list[str], port: int) -> subprocess.Popen:
     import urllib.request
 
+    url = f"http://localhost:{port}/v1/models"
+    try:  # a leftover server on this port would answer for ours (inject pod, 2026-12-05)
+        urllib.request.urlopen(url, timeout=5)
+        raise RuntimeError(f"port {port} already serving; stop the old vLLM first")
+    except OSError:
+        pass
     srv = subprocess.Popen(["vllm", "serve", *args, "--port", str(port)])
+    _SERVERS.append(srv)
     for _ in range(180):
         try:
-            urllib.request.urlopen(f"http://localhost:{port}/v1/models", timeout=5)
-            return srv
+            served = json.load(urllib.request.urlopen(url, timeout=5))["data"]
         except Exception:
             if srv.poll() is not None:
                 raise RuntimeError(f"vLLM on {port} exited") from None
             time.sleep(10)
+            continue
+        roots = {m.get("root") for m in served}
+        if srv.poll() is not None or args[0] not in roots:
+            raise RuntimeError(f"port {port} serves {roots}, expected {args[0]}")
+        return srv
     raise RuntimeError(f"vLLM on {port} never came up")
+
+
+def api_chat(model: str, max_tokens: int, max_len: int, cap: dict):
+    """The OpenRouter policy for an API model: pinned provider, retries on 429/5xx, spend cap."""
+    import urllib.error
+
+    from slim.eval import harness as h
+    from slim.eval.track import load_env
+
+    load_env()
+    a, lock = API[model], threading.Lock()
+    budget = cap.get("thinking_token_budget")
+    reasoning = {"max_tokens": budget} if budget else {}
+    inner = h.openai_chat(API_URL, a["model"], api_key=os.environ["OPENROUTER_API_KEY"],
+                          max_tokens=max_tokens, **a["sampling"],
+                          provider={"order": [a["provider"]], "allow_fallbacks": False,
+                                    "require_parameters": True},
+                          **({"reasoning": reasoning} if reasoning else {}))  # fmt: skip
+
+    def chat(msgs: list[dict], tools: list[dict]) -> tuple[dict, dict]:
+        for i in range(4):
+            if API_USE["usd"] >= API_CAP:
+                raise RuntimeError(f"API spend cap ${API_CAP} reached")
+            try:
+                msg, usage = inner(msgs, tools)
+                break
+            except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+                code = getattr(e, "code", None)
+                if i == 3 or (code is not None and code != 429 and code < 500):
+                    raise
+                with lock:
+                    API_USE["retries"] += 1
+                time.sleep(10 * (i + 1))
+        with lock:
+            API_USE["usd"] += float(usage.get("cost") or 0)
+            API_USE["calls"] += 1
+            det = usage.get("completion_tokens_details") or {}
+            API_USE["reasoning_tokens"] += det.get("reasoning_tokens") or 0
+            p = usage.get("provider", "?")
+            API_USE["providers"][p] = API_USE["providers"].get(p, 0) + 1
+        if usage.get("prompt_tokens", 0) + max_tokens > max_len:  # vLLM would have sent a 400
+            raise RuntimeError(f"context over max_len {max_len}")
+        return msg, usage
+
+    return chat
 
 
 def job(
@@ -151,14 +271,19 @@ def job(
         merge_reranker(base, str(adapter_dir / "adapter"), merged)
         commit()
     mem = "--gpu-memory-utilization"
-    rr = None if api or grep else serve([str(merged), "--served-model-name", "reranker",
-                                 "--runner", "pooling", "--max-model-len", "2048", mem,
-                                 str(c["rr_mem"])], RR_PORT)  # fmt: skip
-    srv = serve([*MODELS[model], "--served-model-name", "policy",
-                 "--max-model-len", str(c["max_len"]), mem, str(c["gpu_mem"]),
-                 "--enable-auto-tool-choice",
-                 *(["--reasoning-config", REASONING] if model == "qwen" else [])],
-                POLICY_PORT)  # fmt: skip
+    if not (api or grep):
+        serve([str(merged), "--served-model-name", "reranker",
+               "--runner", "pooling", "--max-model-len", "2048", mem,
+               str(c["rr_mem"])], RR_PORT)  # fmt: skip
+    remote = model in API
+    assert not remote or grep, "API policies run with grep search only"
+    if not remote:
+        serve([*MODELS[model], "--served-model-name", "policy",
+               "--max-model-len", str(c["max_len"]), mem, str(c["gpu_mem"]),
+               "--enable-auto-tool-choice",
+               *(["--reasoning-config", REASONING] if model == "qwen" else [])],
+              POLICY_PORT)  # fmt: skip
+    dog = _Watchdog()
     emb, first_k = SEARCHES[search_setup]
     root = PROC / "test" if split == "sealed" else PROC
     if grep:  # the agent reads the same pages and snippets; no Search object, no models
@@ -239,7 +364,11 @@ def job(
                 cap = cap | {"chat_template_kwargs": {"enable_thinking": mode == "think"}}
             if model == "hebatron":
                 samp = HEBATRON if sampling else {}
-            chat = h.openai_chat(url, "policy", max_tokens=c["max_tokens"], **samp, **cap)
+            if remote:
+                samp = API[model]["sampling"] if sampling else {}
+                chat = api_chat(model, c["max_tokens"], c["max_len"], cap)
+            else:
+                chat = h.openai_chat(url, "policy", max_tokens=c["max_tokens"], **samp, **cap)
             path, wl = out_dir / f"{var}-s{s}.jsonl", threading.Lock()
             f = path.open("w", encoding="utf-8")
             items = qs
@@ -270,11 +399,11 @@ def job(
                 with wl:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")
                     f.flush()
-                    faulthandler.dump_traceback_later(HANG_S, exit=True)  # re-armed per record
+                    dog.kick()  # re-armed per record
                 return r
 
             t0 = time.time()
-            faulthandler.dump_traceback_later(HANG_S, exit=True)
+            dog.kick()
             with ThreadPoolExecutor(c["workers"]) as ex:
                 got = [r for r in ex.map(one, items) if r]
             f.close()
@@ -288,10 +417,12 @@ def job(
             avg = sum(spent) / max(len(spent), 1)
             print(f"{var} s{s}: {ok}/{len(got)} correct, {time.time() - t0:.0f}s, "
                   f"search {avg:.1f}s avg", flush=True)  # fmt: skip
-    faulthandler.cancel_dump_traceback_later()
-    srv.terminate()
-    if rr:
-        rr.terminate()
+            if remote:
+                use = API_USE | {"model": API[model], "cap_usd": API_CAP}
+                (out_dir / f"{var}-s{s}-api.json").write_text(json.dumps(use, indent=1))
+                print("api:", json.dumps(use), flush=True)
+    dog.stop()
+    _stop_servers()
     return recs
 
 

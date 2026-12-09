@@ -34,7 +34,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D24** Research additions mapped to current practice · live (D24.4 amended by D38; D24.5 superseded by D26) · sub-items D24.1–D24.9.
 - **D25** Ingestion: label pages, vision once on chart and image pages · live · offline, cached, same parse for every model.
 - **D26** Continued pretraining on public Phoenix filings, seen and unseen slices · live · supersedes D24.5 and D17's corpus rule.
-- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B if Qwen3.5-4B is picked.
+- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B, confirmed by a dev contest vs Qwen3.5-397B (69.7% vs 57.0%, 2026-12-08).
 - **D28** Publication target: ACL/EMNLP 2027 workshop, plus arXiv · live in part · release rule stands; question replaced by D33, venue by D29/D40, approval by D44.
 
 ## Research framing (Nov 2026)

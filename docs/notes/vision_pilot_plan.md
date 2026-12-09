@@ -3,7 +3,7 @@
 **Question.** Off-the-shelf page-image retrievers score 12.5–19.9% r@10 on the held-out split
 (`docs/notes/vision_search_plan.md`, FINDINGS top entry) vs 68.2% for the untrained text hybrid and
 83.3% for MAKOR-Embed. Does a LoRA trained on our own Hebrew training pairs fix page-image search?
-This answers the reviewer point in `docs/notes/hebrew_visual_retrieval_novelty.md` (c): an off-the-shelf
+This answers the reviewer point in the Hebrew page-image novelty check in `docs/RELATED_WORK.md` (paper-3 section): an off-the-shelf
 visual model vs a trained text embedder is not like for like.
 
 ## Pilots
