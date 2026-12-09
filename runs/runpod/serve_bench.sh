@@ -23,8 +23,6 @@ a = sorted({l['path'] for x in e for l in x['loras'].values()})
 j = sorted({p for s in c['jobs'].values() for p in s.values()})
 m = sorted({x['model'] + '@' + x['revision'] for x in e})
 print(','.join(a), ','.join(j), ','.join(m))" | tr -d '\r')
-FILES=""
-for a in ${ADAPTERS//,/ }; do FILES="$FILES $a/adapter_config.json $a/adapter_model.safetensors"; done
 SHA=$(git rev-parse HEAD)
 DIRTY=$(git diff --quiet HEAD -- src runs configs pyproject.toml && echo false || echo true)
 mkdir -p "$OUT"
@@ -33,9 +31,15 @@ pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
-# ~1.5 GB; a stalled upload (seen once at <0.1 MB/s) must not keep a paid pod idle
-tar cf - pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $FILES |
-  timeout 1500 "${SSH[@]}" "mkdir -p /app && tar xf - --no-same-owner -C /app"
+# ~1.5 GB, one ssh stream per adapter (one stream has crawled at <1 MB/s); a stalled upload
+# must not keep a paid pod idle
+"${SSH[@]}" "mkdir -p /app"
+ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE"
+SHIPS=""
+for a in ${ADAPTERS//,/ }; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
+  SHIPS="$SHIPS $!"; done
+for p in $SHIPS; do wait "$p"; done
 set +e
 # ssh joins arguments with spaces: lists travel comma-separated
 SETUPS=${SETUPS:-C A}
