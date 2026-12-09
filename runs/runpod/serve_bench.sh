@@ -62,6 +62,9 @@ PIDS=""
 for m in $MODELS; do get "$m" & PIDS="$PIDS $!"; done  # in parallel
 for p in $PIDS; do wait "$p"; done
 export PYTHONFAULTHANDLER=1
+# FlashInfer's top-k/top-p sampler JIT-compiles at engine start and its ninja build fails
+# on this image (CUDA 12.8 toolkit, torch cu130): the PyTorch sampler in every engine
+export VLLM_USE_FLASHINFER_SAMPLER=0
 RC=0
 for S in $SETUPS; do
   # a setup that hangs gets its stacks dumped (SIGABRT -> faulthandler) and the next one runs
