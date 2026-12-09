@@ -95,7 +95,9 @@ def turn_seed(rid: str, i: int, seed: int) -> int:
 def rename_adapter(src: str | Path, dst: str | Path, old: str, new: str) -> Path:
     """vLLM-loadable copy of a PEFT adapter whose keys start with `old` instead of `new` (e.g. a
     Qwen3-Embedding adapter saved from AutoModel: `base_model.model.layers.` vs vLLM's
-    `base_model.model.model.layers.`); target modules listed by name, other fields kept."""
+    `base_model.model.model.layers.`); target modules listed by name. `modules_to_save` keeps
+    only modules whose weights the adapter holds: vLLM refuses any name but classifier/score
+    (the seq-cls reranker's PEFT config also lists `pre_classifier`, which has no tensor)."""
     from safetensors.torch import load_file, save_file
 
     src, dst = Path(src), Path(dst)
@@ -105,6 +107,9 @@ def rename_adapter(src: str | Path, dst: str | Path, old: str, new: str) -> Path
     save_file({ren[k]: v for k, v in sd.items()}, dst / "adapter_model.safetensors")
     cfg = json.loads((src / "adapter_config.json").read_text())
     cfg["target_modules"] = ad.target_modules(list(ren.values()))
+    if cfg.get("modules_to_save"):
+        held = {k.split(".")[-2] for k in ren.values() if ".lora_" not in k}
+        cfg["modules_to_save"] = [m for m in cfg["modules_to_save"] if m in held] or None
     (dst / "adapter_config.json").write_text(json.dumps(cfg))
     return dst
 
@@ -245,11 +250,8 @@ class Engine:
         for i, (job, a) in enumerate(sp["loras"].items()):
             src, how = a["path"], a.get("rename", "vllm")
             dst = self.workdir / job
-            p = (
-                ad.vllm_adapter(src, dst)
-                if how == "vllm"
-                else rename_adapter(src, dst, *how.split("->"))
-            )
+            old, new = (ad.SAVED, ad.EXPECTED) if how == "vllm" else how.split("->")
+            p = rename_adapter(src, dst, old, new)  # how == "vllm": as ad.vllm_adapter
             self.loras[job] = LoRARequest(f"{self.name}-{job}", i + 1, str(p))
         vc = self.llm.vllm_config
         info = {
@@ -593,8 +595,10 @@ def run(cfg_path: str, name: str, out: str) -> None:
 
 def wandb_log(run_dir: str) -> None:
     import wandb
+    from slim.eval.track import load_env
     from slim.train.cpt import ENTITY
 
+    load_env()
     d = Path(run_dir)
     job = json.loads((d / "job.json").read_text())
     for f in sorted(d.glob("[A-Z].json")):

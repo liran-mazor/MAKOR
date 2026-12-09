@@ -136,7 +136,10 @@ def test_rename_adapter(tmp_path):
     st.save_file({"base_model.model.layers.0.mlp.up_proj.lora_A.weight": torch.zeros(2, 3),
                   "base_model.model.score.weight": torch.zeros(1, 3)},
                  str(src / "adapter_model.safetensors"))  # fmt: skip
-    (src / "adapter_config.json").write_text(json.dumps({"target_modules": ".*", "r": 2}))
+    (src / "adapter_config.json").write_text(
+        json.dumps({"target_modules": ".*", "r": 2,
+                    "modules_to_save": ["classifier", "score", "pre_classifier"]})
+    )  # fmt: skip
     dst = rp.rename_adapter(src, tmp_path / "dst", "base_model.model.layers.",
                             "base_model.model.model.layers.")  # fmt: skip
     keys = set(st.load_file(str(dst / "adapter_model.safetensors")))
@@ -144,3 +147,4 @@ def test_rename_adapter(tmp_path):
                     "base_model.model.score.weight"}  # fmt: skip
     cfg = json.loads((dst / "adapter_config.json").read_text())
     assert cfg["target_modules"] == ["up_proj"] and cfg["r"] == 2
+    assert cfg["modules_to_save"] == ["score"]  # only modules the adapter holds weights for
