@@ -1,0 +1,667 @@
+"""Serving-cost replay for paper 3 (D89 claim 2, oneengine_design.md s3), stage 1.
+
+Replays the frozen trace (`slim.serve.trace`) against one serving setup, teacher-forced, with
+one driver for every setup: vLLM's in-process async engine client (AsyncLLM, one engine-core
+process per engine), no HTTP layer.
+- A: four models, each its own engine (agent generate; text, page-image query embed and rerank
+  on the pooling runner), all on one GPU.
+- C: one Qwen3.5-4B engine with all four LoRAs (`slim.serve`: search vectors from the last
+  prompt token's hidden state, rerank = 1 token over [yes, no]).
+
+Closed loop per question stream: agent turn (min_tokens = max_tokens = logged length,
+ignore_eos), then that turn's searches (text + image query embeds together, then the K-pair
+rerank), then the next turn. Every engine passes a fail-closed LoRA canary at start. Metrics per
+concurrency: answers/hour, end-to-end p50/p95 per question, per-job latency (agent TTFT/TPOT,
+embeds, rerank batch), device peak VRAM (nvidia-smi every 100 ms). The first `warmup_requests`
+engine requests are discarded, and so is every question that started among them.
+
+On the pod (runs/runpod/serve_bench.sh):
+    python -m slim.serve.replay run CONFIG SETUP OUT
+Locally, after the pod run:
+    uv run --extra track python -m slim.serve.replay wandb RUN_DIR
+"""
+
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from slim.serve import adapters as ad
+from slim.serve import trace as tr
+
+PROJECT = "makor-serving"
+CANARY_PAGE = 'דוח רווח והפסד: רווח נקי לתקופה 52,895 אלפי ש"ח.'  # fixed rerank canary page
+CANARY_MIN_DSCORE = 0.005  # a rerank LoRA must move the canary score by more than this
+
+
+# ---------------------------------------------------------------- pure helpers (CPU-tested)
+
+
+def pct(xs, q: float) -> float | None:
+    return float(np.percentile(xs, q)) if len(xs) else None
+
+
+def lat(xs) -> dict:
+    xs = list(xs)
+    return {
+        "n": len(xs),
+        "p50": pct(xs, 50),
+        "p95": pct(xs, 95),
+        "mean": float(np.mean(xs)) if xs else None,
+    }
+
+
+def summarize(questions: list[dict], requests: list[dict], warmup: int) -> dict:
+    """Metrics of one run. `requests`: {seq, job, t0, t1, ...}; `questions`: {first_seq, t0, t1}.
+    Requests with seq < warmup and questions whose first request had seq < warmup are dropped.
+    Answers/hour = kept questions / (last kept end - first kept start)."""
+    kq = [q for q in questions if q["first_seq"] >= warmup]
+    kr = [r for r in requests if r["seq"] >= warmup]
+    win = (max(q["t1"] for q in kq) - min(q["t0"] for q in kq)) if kq else 0.0
+    by = {}
+    for r in kr:
+        by.setdefault(r["job"], []).append(r)
+    agent = by.get("agent", [])
+    return {
+        "questions_total": len(questions),
+        "questions_kept": len(kq),
+        "requests_total": len(requests),
+        "requests_kept": len(kr),
+        "window_s": win,
+        "answers_per_hour": 3600 * len(kq) / win if win > 0 else None,
+        "e2e_s": lat(q["t1"] - q["t0"] for q in kq),
+        "agent_ttft_s": lat(r["ttft"] for r in agent),
+        "agent_tpot_s": lat(r["tpot"] for r in agent if r["tpot"] is not None),
+        "agent_turn_s": lat(r["t1"] - r["t0"] for r in agent),
+        "text_embed_s": lat(r["t1"] - r["t0"] for r in by.get("text", [])),
+        "image_embed_s": lat(r["t1"] - r["t0"] for r in by.get("image", [])),
+        "rerank_batch_s": lat(r["t1"] - r["t0"] for r in by.get("rerank", [])),
+        "out_tokens_mismatch": sum(r["n_got"] != r["n_out"] for r in agent),
+    }
+
+
+def turn_seed(rid: str, i: int, seed: int) -> int:
+    return int(hashlib.sha256(f"{seed}|{rid}|{i}".encode()).hexdigest()[:8], 16)
+
+
+def rename_adapter(src: str | Path, dst: str | Path, old: str, new: str) -> Path:
+    """vLLM-loadable copy of a PEFT adapter whose keys start with `old` instead of `new` (e.g. a
+    Qwen3-Embedding adapter saved from AutoModel: `base_model.model.layers.` vs vLLM's
+    `base_model.model.model.layers.`); target modules listed by name, other fields kept."""
+    from safetensors.torch import load_file, save_file
+
+    src, dst = Path(src), Path(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    sd = load_file(src / "adapter_model.safetensors")
+    ren = {k: new + k[len(old) :] if k.startswith(old) else k for k in sd}
+    save_file({ren[k]: v for k, v in sd.items()}, dst / "adapter_model.safetensors")
+    cfg = json.loads((src / "adapter_config.json").read_text())
+    cfg["target_modules"] = ad.target_modules(list(ren.values()))
+    (dst / "adapter_config.json").write_text(json.dumps(cfg))
+    return dst
+
+
+# ---------------------------------------------------------------- inputs per setup (CPU)
+
+
+class Formats:
+    """Each job's input exactly as its adapter was trained (configs/p3 + slim.train)."""
+
+    def __init__(self, job: str, kind: str, cfg: dict, tok):
+        self.job, self.kind, self.cfg, self.tok = job, kind, cfg, tok
+        self.spec = cfg.get("specialist", False)
+        self._cuts = {}
+
+    def ids(self, text: str, special: bool = False) -> list[int]:
+        return self.tok(text, add_special_tokens=special)["input_ids"]
+
+    def cut(self, text: str, n: int) -> str:
+        ids = self.ids(text)
+        return text if len(ids) <= n else self.tok.decode(ids[:n])
+
+    def chat(self, instr: str, text: str) -> str:
+        from slim.train.vision_lora import GEN
+
+        conv = [
+            {"role": "system", "content": [{"type": "text", "text": instr}]},
+            {"role": "user", "content": [{"type": "text", "text": text}]},
+        ]
+        return self.tok.apply_chat_template(conv, tokenize=False, add_generation_prompt=False) + GEN
+
+    def query(self, q: str) -> list[int]:
+        from slim.train.text_lora import instruct_query
+
+        c = self.cfg
+        if self.job == "text":  # slim.train.text_lora.Arm.queries
+            x = self.cut(q, c["max_query_tokens"])
+            if self.spec:
+                return self.ids(instruct_query(c["query_instruction"], x), special=True)
+            return self.ids(self.chat(c["query_instruction"], x))
+        # image: slim.train.vision_lora.Encoder.inputs (processor truncates to query_max_len)
+        return self.ids(self.chat(c["query_instruction"], q))[: c["query_max_len"]]
+
+    def pair(self, q: str, pid: str, text: str) -> list[int]:
+        from slim.train.text_lora import rerank_text
+
+        if pid not in self._cuts:
+            self._cuts[pid] = self.cut(text, self.cfg["max_page_tokens"])
+        return self.ids(rerank_text(q, self._cuts[pid]), special=self.spec)
+
+
+def prepare(trajs: list[dict], pages: dict[str, str], fmts: dict[str, Formats]) -> list[dict]:
+    """Token ids of every request, built before any timing: turns as prompt ids, searches as
+    {text, image, pairs}."""
+    out = []
+    for t in trajs:
+        prompts = iter(tr.turn_prompts(t["steps"]))
+        steps = []
+        for s in t["steps"]:
+            if s["k"] == "turn":
+                steps.append({"k": "turn", "ids": next(prompts), "n_out": s["n_out"]})
+            else:
+                q = s["query"]
+                steps.append(
+                    {
+                        "k": "search",
+                        "text": fmts["text"].query(q),
+                        "image": fmts["image"].query(q),
+                        "pairs": [fmts["rerank"].pair(q, p, pages[p]) for p in s["cands"]],
+                    }
+                )
+        out.append({"rid": t["rid"], "steps": steps})
+    return out
+
+
+# ---------------------------------------------------------------- engines (GPU, vLLM 0.34.0)
+
+
+class GpuPeak:
+    """Device memory used, from nvidia-smi every 0.1 s (engine cores are other processes)."""
+
+    def __init__(self, every: float = 0.1):
+        self.every, self.mib, self.stop, self.now = every, 0, False, 0
+        threading.Thread(target=self.poll, daemon=True).start()
+
+    def poll(self):
+        while not self.stop:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+            )
+            try:
+                self.now = int(r.stdout.split()[0])
+                self.mib = max(self.mib, self.now)
+            except (ValueError, IndexError):
+                pass
+            time.sleep(self.every)
+
+    def reset(self):
+        self.mib = self.now
+
+
+class Engine:
+    """One AsyncLLM with its LoRAs. runner: generate | embed | classify."""
+
+    def __init__(self, name: str, spec: dict, workdir: Path, seed: int):
+        self.name, self.spec, self.seed = name, spec, seed
+        self.runner = spec["runner"]
+        self.workdir = workdir / name
+        self.llm, self.loras, self.n = None, {}, 0
+
+    async def start(self) -> dict:
+        from vllm.config import PoolerConfig
+        from vllm.engine.arg_utils import AsyncEngineArgs
+        from vllm.lora.request import LoRARequest
+        from vllm.v1.engine.async_llm import AsyncLLM
+
+        sp = self.spec
+        kw = dict(sp.get("kw", {}))
+        if self.runner != "generate":
+            kw |= {
+                "runner": "pooling",
+                "convert": sp.get("convert", self.runner),
+                "pooler_config": PoolerConfig(pooling_type="LAST"),
+            }
+        t = time.time()
+        args = AsyncEngineArgs(
+            model=sp["model"],
+            revision=sp["revision"],
+            tokenizer_revision=sp["revision"],
+            enable_lora=True,
+            seed=self.seed,
+            disable_log_stats=True,
+            **kw,
+        )
+        self.llm = AsyncLLM.from_engine_args(args)
+        for i, (job, a) in enumerate(sp["loras"].items()):
+            src, how = a["path"], a.get("rename", "vllm")
+            dst = self.workdir / job
+            p = (
+                ad.vllm_adapter(src, dst)
+                if how == "vllm"
+                else rename_adapter(src, dst, *how.split("->"))
+            )
+            self.loras[job] = LoRARequest(f"{self.name}-{job}", i + 1, str(p))
+        vc = self.llm.vllm_config
+        info = {
+            "model": sp["model"],
+            "revision": sp["revision"],
+            "runner": self.runner,
+            "loras": {j: a["path"] for j, a in sp["loras"].items()},
+            "kw": sp.get("kw", {}),
+            "load_s": round(time.time() - t, 1),
+            "cudagraph_mode": str(vc.compilation_config.cudagraph_mode),
+            "enforce_eager": vc.model_config.enforce_eager,
+            "chunked_prefill": vc.scheduler_config.enable_chunked_prefill,
+            "max_num_batched_tokens": vc.scheduler_config.max_num_batched_tokens,
+            "max_num_seqs": vc.scheduler_config.max_num_seqs,
+            "prefix_caching": vc.cache_config.enable_prefix_caching,
+            "max_model_len": vc.model_config.max_model_len,
+        }
+        if sp.get("vision_fp32"):
+            from slim.serve import vision_fp32 as vf
+
+            got = await self.llm.collective_rpc("apply_model", args=(vf.tower_dtype,))
+            info["vision_tower_dtype"] = got
+            if any(d != "torch.float32" for d in got):
+                raise RuntimeError(f"{self.name}: vision tower not fp32: {got}")
+        return info
+
+    def rid(self) -> str:
+        self.n += 1
+        return f"{self.name}-{self.n}"
+
+    async def _last(self, gen):
+        out = None
+        async for o in gen:
+            out = o
+        return out
+
+    async def vector(self, ids: list[int], lora) -> np.ndarray:
+        """Search vector: last-token hidden state (generate) or the pooled embedding."""
+        from vllm.inputs import TokensPrompt
+
+        if self.runner == "generate":
+            from slim.serve import lasthidden as lh
+
+            o = await self._last(
+                self.llm.generate(
+                    TokensPrompt(prompt_token_ids=ids),
+                    lh.search_params(),
+                    self.rid(),
+                    lora_request=lora,
+                )
+            )
+            return lh.vector(o)
+        from vllm import PoolingParams
+
+        o = await self._last(
+            self.llm.encode(
+                TokensPrompt(prompt_token_ids=ids),
+                PoolingParams(task="embed"),
+                self.rid(),
+                lora_request=lora,
+            )
+        )
+        return o.outputs.data.float().cpu().numpy()
+
+    async def score(self, ids: list[int], lora) -> float:
+        """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify)."""
+        from vllm.inputs import TokensPrompt
+
+        if self.runner == "generate":
+            from vllm import SamplingParams
+
+            yes, no = self.yes_no
+            sp = SamplingParams(
+                max_tokens=1, temperature=0, allowed_token_ids=[yes, no], logprobs=2
+            )
+            o = await self._last(
+                self.llm.generate(
+                    TokensPrompt(prompt_token_ids=ids), sp, self.rid(), lora_request=lora
+                )
+            )
+            lp = o.outputs[0].logprobs[0]  # raw logprobs: yes or no may fall outside the top 2
+            a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
+            return float(1 / (1 + np.exp(b - a)))
+        from vllm import PoolingParams
+
+        o = await self._last(
+            self.llm.encode(
+                TokensPrompt(prompt_token_ids=ids),
+                PoolingParams(task="classify"),
+                self.rid(),
+                lora_request=lora,
+            )
+        )
+        return float(o.outputs.data.float().view(-1)[0])
+
+    async def turn(self, ids: list[int], n_out: int, sampling: dict, seed: int, lora) -> dict:
+        """One teacher-forced agent turn: exactly n_out tokens. TTFT, TPOT, tokens received."""
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
+        from vllm.sampling_params import RequestOutputKind
+
+        sp = SamplingParams(
+            **sampling,
+            min_tokens=n_out,
+            max_tokens=n_out,
+            ignore_eos=True,
+            seed=seed,
+            output_kind=RequestOutputKind.DELTA,
+        )
+        t0, first, got = time.perf_counter(), None, 0
+        async for o in self.llm.generate(
+            TokensPrompt(prompt_token_ids=ids), sp, self.rid(), lora_request=lora
+        ):
+            k = len(o.outputs[0].token_ids)
+            if k and first is None:
+                first = time.perf_counter()
+            got += k
+        t1 = time.perf_counter()
+        return {
+            "t0": t0,
+            "t1": t1,
+            "ttft": (first or t1) - t0,
+            "n_got": got,
+            "n_out": n_out,
+            "tpot": (t1 - first) / (got - 1) if first and got > 1 else None,
+        }
+
+    def shutdown(self):
+        try:
+            self.llm.shutdown()
+        except Exception:  # noqa: BLE001 (best effort at exit)
+            pass
+
+
+class Setup:
+    """The engines of one setup and job -> (engine, LoRA) routing."""
+
+    def __init__(self, cfg: dict, name: str, workdir: Path):
+        self.cfg, self.name = cfg, name
+        sc = cfg["setups"][name]
+        seed = cfg["seed"]
+        self.engines = {n: Engine(n, s, workdir, seed) for n, s in sc["engines"].items()}
+        self.route = {}
+        for e in self.engines.values():
+            for job in e.spec["loras"]:
+                self.route[job] = (e, job)
+        self.sampling = cfg["sampling"]
+
+    def lora(self, job):
+        e, j = self.route[job]
+        return e, e.loras[j]
+
+    async def start(self) -> dict:
+        """Engines one after another (each sizes its memory with the others already loaded),
+        then the LoRA canary on each; raises if any adapter is a no-op."""
+        from transformers import AutoTokenizer
+
+        info = {}
+        for n, e in self.engines.items():
+            info[n] = await e.start()
+            print(f"engine {n} up in {info[n]['load_s']} s", flush=True)
+        self.fmts, toks = {}, {}
+        for job, (e, _) in self.route.items():
+            sp = e.spec
+            key = (sp["model"], sp["revision"])
+            if key not in toks:
+                toks[key] = AutoTokenizer.from_pretrained(sp["model"], revision=sp["revision"])
+            e.tok = tok = toks[key]
+            if e.runner == "generate":
+                e.yes_no = (tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no"))
+            if job != "agent":
+                jc = yaml.safe_load(Path(self.cfg["jobs"][self.name][job]).read_text("utf-8"))
+                self.fmts[job] = Formats(job, e.runner, jc, tok)
+        info["canary"] = await self.canary()
+        return info
+
+    async def canary(self) -> dict:
+        from slim.serve import engine as eng
+
+        res = {}
+        for job, (e, j) in self.route.items():
+            lr = e.loras[j]
+            if job == "rerank" and e.runner != "generate":  # seq-cls head: its score
+                ids = self.fmts["rerank"].pair(eng.CANARY_TEXT, "canary", CANARY_PAGE)
+                s0, s1 = await e.score(ids, None), await e.score(ids, lr)
+                ok = bool(np.isfinite([s0, s1]).all()) and abs(s1 - s0) > CANARY_MIN_DSCORE
+                res[job] = {"score_base": s0, "score_lora": s1, "changed": ok}
+                if not ok:
+                    raise RuntimeError(f"LoRA canary failed for {job} on {e.name}: {res[job]}")
+                continue
+            if job == "agent":
+                ids = e.tok(eng.canary_prompt(e.tok), add_special_tokens=False)["input_ids"]
+            elif job == "rerank":  # one-base rerank: the hidden state at its pair's last token
+                ids = self.fmts["rerank"].pair(eng.CANARY_TEXT, "canary", CANARY_PAGE)
+            else:
+                ids = self.fmts[job].query(eng.CANARY_TEXT)
+            v0, v1 = await e.vector(ids, None), await e.vector(ids, lr)
+            res[job] = ad.canary(v0, {job: v1})[job]  # raises unless the adapter moves it
+        print("canary", json.dumps(res), flush=True)
+        return res
+
+    async def run_traj(self, t: dict, log: dict, seq: list) -> None:
+        q = {"rid": t["rid"], "first_seq": seq[0], "t0": time.perf_counter()}
+        ea, la = self.lora("agent")
+        ti = 0
+        for s in t["steps"]:
+            seq[0] += 1
+            if s["k"] == "turn":
+                n = seq[0] - 1
+                r = await ea.turn(
+                    s["ids"],
+                    s["n_out"],
+                    self.sampling,
+                    turn_seed(t["rid"], ti, self.cfg["seed"]),
+                    la,
+                )
+                log["requests"].append({"seq": n, "job": "agent", **r})
+                ti += 1
+                continue
+            n = seq[0] - 1
+            seq[0] += 1 + len(s["pairs"])  # text + image + the K pairs
+
+            async def timed(job, coro, n=n):
+                t0 = time.perf_counter()
+                await coro
+                log["requests"].append({"seq": n, "job": job, "t0": t0, "t1": time.perf_counter()})
+
+            et, lt = self.lora("text")
+            ei, li = self.lora("image")
+            await asyncio.gather(
+                timed("text", et.vector(s["text"], lt)), timed("image", ei.vector(s["image"], li))
+            )
+            er, lr = self.lora("rerank")
+            await timed("rerank", asyncio.gather(*[er.score(p, lr) for p in s["pairs"]]))
+        q["t1"] = time.perf_counter()
+        log["questions"].append(q)
+
+    async def replay(self, trajs: list[dict], conc: int) -> dict:
+        """`conc` closed-loop streams over trajs in their fixed order."""
+        log, seq, queue = {"requests": [], "questions": []}, [0], list(trajs)
+
+        async def worker():
+            while queue:
+                await self.run_traj(queue.pop(0), log, seq)
+
+        t = time.perf_counter()
+        await asyncio.gather(*[worker() for _ in range(conc)])
+        log["wall_s"] = time.perf_counter() - t
+        return log
+
+    def shutdown(self):
+        for e in self.engines.values():
+            e.shutdown()
+
+
+async def run_setup(cfg: dict, name: str, out: Path, trace: dict) -> dict:
+    vision = any(e.get("vision_fp32") for e in cfg["setups"][name]["engines"].values())
+    if vision:  # set before any engine-core process starts (slim.serve.engine.start)
+        from slim.serve import vision_fp32 as vf
+
+        os.environ[vf.ENV] = "1"
+        os.environ["VLLM_ALLOW_INSECURE_SERIALIZATION"] = "1"
+    from slim.serve import lasthidden as lh
+
+    lh.register()  # refuses any vLLM but the pinned one
+    peak = GpuPeak(cfg.get("vram_poll_s", 0.1))
+    setup = Setup(cfg, name, Path("/tmp/makor_adapters") / name)
+    res = {"setup": name, "config": cfg, "trace_meta": trace["meta"]}
+    try:
+        res["engines"] = await setup.start()
+        time.sleep(1.0)
+        res["vram_idle_mib"] = peak.now
+        half = [t for t in trace["trajectories"] if t["half"] == cfg["half"]]
+        runs = []
+        for conc in cfg["concurrency"]:
+            n = cfg["trajectories"][conc] if isinstance(cfg["trajectories"], dict) else len(half)
+            sub = half[:n]
+            reqs = prepare(sub, trace["pages"], setup.fmts)
+            peak.reset()
+            log = await setup.replay(reqs, conc)
+            s = summarize(log["questions"], log["requests"], cfg["warmup_requests"])
+            s |= {
+                "concurrency": conc,
+                "trajectories": n,
+                "wall_s": log["wall_s"],
+                "peak_vram_mib": peak.mib,
+                "rids": [t["rid"] for t in sub],
+            }
+            runs.append(s)
+            print(
+                f"{name} c={conc}",
+                json.dumps(
+                    {
+                        k: s[k]
+                        for k in (
+                            "answers_per_hour",
+                            "e2e_s",
+                            "questions_kept",
+                            "peak_vram_mib",
+                            "out_tokens_mismatch",
+                        )
+                    }
+                ),
+                flush=True,
+            )
+            (out / f"{name}_c{conc}_log.json").write_text(json.dumps(log))
+        res["runs"] = runs
+    finally:
+        setup.shutdown()
+        peak.stop = True
+    return res
+
+
+def run(cfg_path: str, name: str, out: str) -> None:
+    cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    tp = Path(cfg["trace"])
+    sha = tr.sha256_file(tp)
+    if sha != cfg["trace_sha256"]:
+        raise RuntimeError(f"trace sha256 {sha} != config {cfg['trace_sha256']}")
+    trace = tr.load(tp)
+    import torch
+    import vllm
+
+    res = asyncio.run(run_setup(cfg, name, out, trace))
+    res |= {
+        "trace_sha256": sha,
+        "vllm": vllm.__version__,
+        "torch": torch.__version__,
+        "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
+        "commit": os.environ.get("GIT_SHA"),
+        "agent_lora_note": cfg.get("agent_lora_note"),
+    }
+    (out / f"{name}.json").write_text(json.dumps(res, indent=1, ensure_ascii=False))
+    print(f"{name} done", flush=True)
+
+
+# ---------------------------------------------------------------- W&B (local, after the pod)
+
+
+def wandb_log(run_dir: str) -> None:
+    import wandb
+    from slim.train.cpt import ENTITY
+
+    d = Path(run_dir)
+    job = json.loads((d / "job.json").read_text())
+    for f in sorted(d.glob("[A-Z].json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        cfg = r["config"]
+        name = f"{cfg['name']}/{r['setup']}"
+        rid = hashlib.sha1(f"{PROJECT}|{name}|{job['commit']}|{d.name}".encode()).hexdigest()[:12]
+        w = wandb.init(
+            entity=ENTITY,
+            project=PROJECT,
+            group=cfg["name"],
+            name=name,
+            id=rid,
+            resume="allow",
+            job_type="smoke" if cfg.get("smoke") else "replay",
+            config={
+                "setup": r["setup"],
+                "commit": job["commit"],
+                "dirty": job.get("dirty"),
+                "seed": cfg["seed"],
+                "trace_sha256": r["trace_sha256"],
+                "gpu": r["gpu"],
+                "usd_per_hr": job["usd_per_hr"],
+                "vllm": r["vllm"],
+                "torch": r["torch"],
+                "engines": r.get("engines"),
+                "run_dir": d.name,
+                "pod": job.get("pod"),
+                **cfg,
+            },
+        )
+        for s in r.get("runs", []):
+            flat = {
+                "concurrency": s["concurrency"],
+                "answers_per_hour": s["answers_per_hour"],
+                "peak_vram_gib": s["peak_vram_mib"] / 1024,
+                "usd_per_1k_questions": (
+                    1000 * job["usd_per_hr"] / s["answers_per_hour"]
+                    if s["answers_per_hour"]
+                    else None
+                ),
+            }
+            for k in (
+                "e2e_s",
+                "agent_ttft_s",
+                "agent_tpot_s",
+                "text_embed_s",
+                "image_embed_s",
+                "rerank_batch_s",
+            ):
+                flat |= {f"{k}/p50": s[k]["p50"], f"{k}/p95": s[k]["p95"]}
+            w.log(flat)
+        w.summary.update(
+            {
+                "vram_idle_gib": r.get("vram_idle_mib", 0) / 1024,
+                "usd_job": job.get("usd"),
+                "canary": r["engines"].get("canary"),
+            }
+        )
+        print(name, w.url)
+        w.finish()
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "run":
+        run(*sys.argv[2:5])
+    elif sys.argv[1] == "wandb":
+        wandb_log(sys.argv[2])
+    else:
+        sys.exit(__doc__)

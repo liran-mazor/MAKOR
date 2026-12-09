@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Paper 3 serving-cost replay (D89 claim 2), one throwaway RunPod GPU: the frozen dev trace
+# (slim.serve.trace) replayed against setup A (four models, four vLLM engines) and setup C (one
+# Qwen3.5-4B engine, four LoRAs, slim.serve), one setup per process, through
+# `python -m slim.serve.replay`. Results come back to data/processed/serving/<RUN>/; then
+#   uv run --extra track python -m slim.serve.replay wandb data/processed/serving/RUN
+# Run: bash runs/runpod/serve_bench.sh CONFIG RUN   (env: GPUS, CLOUD (COMMUNITY), MAX_H (2),
+#   SETUPS ("C A"), SETUP_MIN (45, per-setup time limit))
+# Needs RUNPOD_API_KEY in .env (weights download anonymously).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+CFG=$1 RUN=$2
+source runs/runpod/pod.sh
+GPUS=${GPUS:-NVIDIA L40S}
+OUT=data/processed/serving/$RUN
+TRACE=$(uv run python -c "import yaml; print(yaml.safe_load(open('$CFG', encoding='utf-8'))['trace'])" | tr -d '\r')
+[ -s "$TRACE" ] || { echo "run: uv run --extra search python -m slim.serve.trace build"; exit 1; }
+# every adapter, job config and model@revision the config names
+read -r ADAPTERS JOBCFGS MODELS < <(uv run python -c "
+import yaml; c = yaml.safe_load(open('$CFG', encoding='utf-8'))
+e = [x for s in c['setups'].values() for x in s['engines'].values()]
+a = sorted({l['path'] for x in e for l in x['loras'].values()})
+j = sorted({p for s in c['jobs'].values() for p in s.values()})
+m = sorted({x['model'] + '@' + x['revision'] for x in e})
+print(','.join(a), ','.join(j), ','.join(m))" | tr -d '\r')
+FILES=""
+for a in ${ADAPTERS//,/ }; do FILES="$FILES $a/adapter_config.json $a/adapter_model.safetensors"; done
+SHA=$(git rev-parse HEAD)
+DIRTY=$(git diff --quiet HEAD -- src runs configs pyproject.toml && echo false || echo true)
+mkdir -p "$OUT"
+
+pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
+RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
+  json "d['pod']['costPerHr']" | tr -d '\r')
+echo "shipping code, config, trace and adapters"
+tar cf - pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $FILES |
+  "${SSH[@]}" "mkdir -p /app && tar xf - --no-same-owner -C /app"
+set +e
+"${SSH[@]}" bash -s -- "$CFG" "${MODELS//,/ }" "$SHA" "${SETUPS:-C A}" "${SETUP_MIN:-45}" <<'EOF'
+set -euo pipefail
+CFG=$1 MODELS=$2 SETUPS=$4 SETUP_MIN=$5
+export GIT_SHA=$3
+cd /app && mkdir -p /out
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | tee /out/gpu.txt
+pip install -q uv 2>&1 | tail -1
+uv venv -q -p 3.12 /venv && . /venv/bin/activate
+# the parity run's set (vLLM 0.34.0 brings torch 2.14); slim installs the vLLM plugin entry points
+uv pip install -q "vllm==0.34.0" "transformers==5.22.0" pillow pyyaml numpy safetensors \
+  flash-linear-attention 2>&1 | tail -2
+uv pip install -q --no-deps /app 2>&1 | tail -1
+python -c "import vllm, torch, transformers; print(vllm.__version__, torch.__version__, transformers.__version__)" | tee /out/versions.txt
+# weights first, anonymous, time limit + retries (a throttled token once crawled at ~28 KB/s)
+export HF_HUB_DISABLE_XET=1
+get() {  # one model@revision, three tries
+  for t in 1 2 3; do timeout 1500 hf download "${1%@*}" --revision "${1#*@}" >/dev/null &&
+    { echo "downloaded $1"; return 0; }; echo "weight download try $t failed ($1)"; done
+  return 1
+}
+PIDS=""
+for m in $MODELS; do get "$m" & PIDS="$PIDS $!"; done  # in parallel
+for p in $PIDS; do wait "$p"; done
+export PYTHONFAULTHANDLER=1
+RC=0
+for S in $SETUPS; do
+  # a setup that hangs gets its stacks dumped (SIGABRT -> faulthandler) and the next one runs
+  timeout -s ABRT "${SETUP_MIN}m" python -m slim.serve.replay run "$CFG" "$S" /out 2>&1 |
+    tee "/out/$S.log" | grep -v -E "it/s|INFO .*(metrics|Avg prompt)" | tail -60 || RC=1
+  pkill -9 -f "EngineCore" 2>/dev/null || true; sleep 5
+  nvidia-smi --query-gpu=memory.used --format=csv,noheader
+done
+exit $RC
+EOF
+RC=$?
+"${SSH[@]}" "cd /out && tar czf - ." | tar xzf - -C "$OUT"
+HOURS=$(python -c "print(round(($(date +%s) - $T0) / 3600, 3))")
+python -c "import json; json.dump({'config': '$CFG', 'commit': '$SHA', 'dirty': $( [ "$DIRTY" = true ] && echo True || echo False ),
+  'pod': '$POD', 'gpu_type': '$GPUS', 'usd_per_hr': $RATE, 'gpu_hours': $HOURS,
+  'usd': round($RATE * $HOURS, 2), 'exit_code': $RC}, open('$OUT/job.json', 'w'), indent=1)"
+cat "$OUT/job.json"
+exit "$RC"
