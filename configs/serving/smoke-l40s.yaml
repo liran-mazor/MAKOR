@@ -31,7 +31,9 @@ jobs:
     rerank: configs/p3/rerank-4b.yaml
 
 # Engines start in order on one GPU. kv_cache_memory_bytes fixes each KV pool (vLLM then skips
-# its own sizing); gpu_memory_utilization is only vLLM's start-up check that this much is free.
+# its own sizing; a pool must hold one max_model_len request: 0.5 GiB was too small for
+# Qwen3-Embedding-4B at 4,096); gpu_memory_utilization is only vLLM's start-up check that
+# this much is free.
 setups:
   A:
     engines:
@@ -51,7 +53,7 @@ setups:
                        rename: "base_model.model.layers.->base_model.model.model.layers."}}
         kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 64, max_num_batched_tokens: 8192,
              max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.2,
-             kv_cache_memory_bytes: 536870912}
+             kv_cache_memory_bytes: 1073741824}
       image:
         model: Qwen/Qwen3-VL-Embedding-2B
         revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
@@ -60,7 +62,7 @@ setups:
         loras: {image: {path: data/processed/vision_pilot/image-search-qwen3-vl-embedding-2b-long/adapter}}
         kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 64, max_num_batched_tokens: 8192,
              max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.14,
-             kv_cache_memory_bytes: 536870912, limit_mm_per_prompt: {image: 1, video: 0},
+             kv_cache_memory_bytes: 1073741824, limit_mm_per_prompt: {image: 1, video: 0},
              mm_encoder_attn_backend: TORCH_SDPA}
       rerank:
         model: tomaarsen/Qwen3-Reranker-4B-seq-cls
