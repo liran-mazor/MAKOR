@@ -33,8 +33,9 @@ pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
+# ~1.5 GB; a stalled upload (seen once at <0.1 MB/s) must not keep a paid pod idle
 tar cf - pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $FILES |
-  "${SSH[@]}" "mkdir -p /app && tar xf - --no-same-owner -C /app"
+  timeout 1500 "${SSH[@]}" "mkdir -p /app && tar xf - --no-same-owner -C /app"
 set +e
 # ssh joins arguments with spaces: lists travel comma-separated
 SETUPS=${SETUPS:-C A}
