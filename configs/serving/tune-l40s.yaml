@@ -1,0 +1,136 @@
+# Paper 3 (D89 claim 2) serving-cost replay, stage 2 TUNING: setups A, B and C on one L40S,
+# each run once per grid variant (6 per setup, same grid for every setup) on the first 48
+# trajectories of trace T at 16 streams. Selection rule and the frozen measurement on trace M:
+# D89 "Serving stage 2 rules". Its numbers pick a config; they are not results.
+# Run (one pod per setup): SETUPS=A VARIANTS="f4k f8k f16k p4k p8k p16k" \
+#   bash runs/runpod/serve_bench.sh configs/serving/tune-l40s.yaml tune-l40s-A
+name: tune-l40s
+smoke: false
+trace: data/processed/serving/trace_r3_dev.json.gz   # python -m slim.serve.trace build
+trace_sha256: bbfd6cb85a71864d8a366e6a1643f45d73785a5a2d33fd33e4c39b827c44cbfa
+half: T                   # tuning half; M is never replayed before the frozen config
+seed: 0
+warmup_requests: 50       # oneengine_design.md s3
+concurrency: [16]
+trajectories: {16: 48}   # the first 48 of trace T's fixed order
+vram_poll_s: 0.1
+sampling: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 1.5}  # the source run's
+agent_lora_note: >-
+  agent = a copy of the text-search-4b adapter registered as its own LoRA; paper 1's agent LoRA
+  does not exist yet. Turns are teacher-forced to their logged length, so its weights do not
+  change the work done.
+
+# Variants: engine-arg overrides applied to every engine of a setup. f = first come first served,
+# p = vLLM priority scheduling (agent turns priority 1, searches 0) plus a cap on how many tokens
+# of one long prompt run per step (floored at a fair share of the step), so a search never waits
+# behind a whole agent prompt. Number = tokens per engine step.
+grid:
+  f4k: {max_num_batched_tokens: 4096}
+  f8k: {max_num_batched_tokens: 8192}
+  f16k: {max_num_batched_tokens: 16384}
+  p4k: {max_num_batched_tokens: 4096, scheduling_policy: priority,
+        long_prefill_token_threshold: 512, long_prefill_token_threshold_adaptive: true}
+  p8k: {max_num_batched_tokens: 8192, scheduling_policy: priority,
+        long_prefill_token_threshold: 512, long_prefill_token_threshold_adaptive: true}
+  p16k: {max_num_batched_tokens: 16384, scheduling_policy: priority,
+         long_prefill_token_threshold: 512, long_prefill_token_threshold_adaptive: true}
+
+# input format of each job: the config its adapter was trained with
+jobs:
+  A:
+    text: configs/p3/text-search-qwen3-embedding-4b.yaml
+    image: configs/p3/image-search-qwen3-vl-embedding-2b-long.yaml
+    rerank: configs/p3/rerank-qwen3-reranker-4b.yaml
+  B:
+    text: configs/p3/text-search-4b.yaml
+    image: configs/p3/image-search-4b-long.yaml
+    rerank: configs/p3/rerank-4b.yaml
+  C:
+    text: configs/p3/text-search-4b.yaml
+    image: configs/p3/image-search-4b-long.yaml
+    rerank: configs/p3/rerank-4b.yaml
+
+# Engines start in order on one GPU. kv_cache_memory_bytes fixes each KV pool (vLLM then skips
+# its own sizing; a pool must hold one max_model_len request: 0.5 GiB was too small for
+# Qwen3-Embedding-4B at 4,096); gpu_memory_utilization is only vLLM's start-up check that
+# this much is free. Same memory rule in every setup: the engine that runs the agent gets 4 GiB of
+# KV (A's agent fit at most that on 48 GB), every other engine 1 GiB; max_num_seqs 128 everywhere.
+setups:
+  A:
+    engines:
+      agent:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: generate
+        loras: {agent: {path: data/processed/p3/text-search-4b/adapter}}
+        kw: {dtype: bfloat16, max_model_len: 32768, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.36,
+             kv_cache_memory_bytes: 4294967296, limit_mm_per_prompt: {image: 0, video: 0}}
+      text:
+        model: Qwen/Qwen3-Embedding-4B
+        revision: 5cf2132abc99cad020ac570b19d031efec650f2b
+        runner: embed
+        loras: {text: {path: data/processed/p3/text-search-qwen3-embedding-4b/adapter,
+                       rename: "base_model.model.layers.->base_model.model.model.layers."}}
+        kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.2,
+             kv_cache_memory_bytes: 1073741824}
+      image:
+        model: Qwen/Qwen3-VL-Embedding-2B
+        revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+        runner: embed
+        vision_fp32: true     # D89 build #2 tower, as in C (no page images in stage 1)
+        loras: {image: {path: data/processed/vision_pilot/image-search-qwen3-vl-embedding-2b-long/adapter}}
+        kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.14,
+             kv_cache_memory_bytes: 1073741824, limit_mm_per_prompt: {image: 1, video: 0},
+             mm_encoder_attn_backend: TORCH_SDPA}
+      rerank:
+        model: tomaarsen/Qwen3-Reranker-4B-seq-cls
+        revision: c6e8aa2313bff154ff18e994c084ba1859403434
+        runner: classify
+        convert: auto         # already a seq-cls checkpoint (Qwen3ForSequenceClassification)
+        loras: {rerank: {path: data/processed/p3/rerank-qwen3-reranker-4b/adapter}}  # + trained score head (modules_to_save)
+        kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 1, max_lora_rank: 32, gpu_memory_utilization: 0.2,
+             kv_cache_memory_bytes: 1073741824}
+  B:
+    engines:
+      gen:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: generate
+        loras:
+          agent: {path: data/processed/p3/text-search-4b/adapter}   # stand-in, see agent_lora_note
+          rerank: {path: data/processed/p3/rerank-4b/adapter}
+        kw: {dtype: bfloat16, max_model_len: 32768, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 2, max_lora_rank: 32, gpu_memory_utilization: 0.45,
+             kv_cache_memory_bytes: 4294967296, limit_mm_per_prompt: {image: 0, video: 0}}
+      pool:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: embed           # pooling runner, last token (the hidden state C reads)
+        vision_fp32: true       # D89 build #2
+        loras:
+          text: {path: data/processed/p3/text-search-4b/adapter}
+          image: {path: data/processed/vision_pilot/image-search-4b-long/adapter}
+        kw: {dtype: bfloat16, max_model_len: 4096, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 2, max_lora_rank: 32, gpu_memory_utilization: 0.3,
+             kv_cache_memory_bytes: 1073741824, limit_mm_per_prompt: {image: 1, video: 0},
+             mm_encoder_attn_backend: TORCH_SDPA}
+  C:
+    engines:
+      one:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: generate
+        vision_fp32: true     # D89 build #2
+        loras:
+          agent: {path: data/processed/p3/text-search-4b/adapter}   # stand-in, see agent_lora_note
+          text: {path: data/processed/p3/text-search-4b/adapter}
+          image: {path: data/processed/vision_pilot/image-search-4b-long/adapter}
+          rerank: {path: data/processed/p3/rerank-4b/adapter}
+        kw: {dtype: bfloat16, max_model_len: 32768, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 4, max_lora_rank: 32, gpu_memory_utilization: 0.9,
+             kv_cache_memory_bytes: 4294967296, limit_mm_per_prompt: {image: 1, video: 0},
+             mm_encoder_attn_backend: TORCH_SDPA}

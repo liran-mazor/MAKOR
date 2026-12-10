@@ -5,7 +5,8 @@
 # `python -m slim.serve.replay`. Results come back to data/processed/serving/<RUN>/; then
 #   uv run --extra track python -m slim.serve.replay wandb data/processed/serving/RUN
 # Run: bash runs/runpod/serve_bench.sh CONFIG RUN   (env: GPUS, CLOUD (COMMUNITY), MAX_H (2),
-#   SETUPS ("C A"), SETUP_MIN (45, per-setup time limit))
+#   SETUPS ("C A"), VARIANTS ("": none; else names from the config's `grid`, each setup runs
+#   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant))
 # Needs RUNPOD_API_KEY in .env (weights download anonymously).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -43,9 +44,11 @@ for p in $SHIPS; do wait "$p"; done
 set +e
 # ssh joins arguments with spaces: lists travel comma-separated
 SETUPS=${SETUPS:-C A}
-"${SSH[@]}" bash -s -- "$CFG" "$MODELS" "$SHA" "${SETUPS// /,}" "${SETUP_MIN:-45}" <<'EOF'
+VARIANTS=${VARIANTS:-}
+"${SSH[@]}" bash -s -- "$CFG" "$MODELS" "$SHA" "${SETUPS// /,}" "${SETUP_MIN:-45}" \
+  "${VARIANTS// /,}" <<'EOF'
 set -euo pipefail
-CFG=$1 MODELS=${2//,/ } SETUPS=${4//,/ } SETUP_MIN=$5
+CFG=$1 MODELS=${2//,/ } SETUPS=${4//,/ } SETUP_MIN=$5 VARIANTS=${6//,/ }
 export GIT_SHA=$3
 cd /app && mkdir -p /out
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | tee /out/gpu.txt
@@ -71,14 +74,15 @@ export PYTHONFAULTHANDLER=1
 # on this image (CUDA 12.8 toolkit, torch cu130): the PyTorch sampler in every engine
 export VLLM_USE_FLASHINFER_SAMPLER=0
 RC=0
-for S in $SETUPS; do
-  # a setup that hangs gets its stacks dumped (SIGABRT -> faulthandler) and the next one runs
-  timeout -s ABRT "${SETUP_MIN}m" python -m slim.serve.replay run "$CFG" "$S" /out 2>&1 |
-    tee "/out/$S.log" | { grep --line-buffered -E "engine |canary|c=|done|Error|Traceback" || true; } ||
+for S in $SETUPS; do for V in ${VARIANTS:--}; do
+  [ "$V" = - ] && V= TAG=$S || TAG=$S-$V
+  # a run that hangs gets its stacks dumped (SIGABRT -> faulthandler) and the next one runs
+  timeout -s ABRT "${SETUP_MIN}m" python -m slim.serve.replay run "$CFG" "$S" /out $V 2>&1 |
+    tee "/out/$TAG.log" | { grep --line-buffered -E "engine |canary|c=|done|Error|Traceback" || true; } ||
     RC=1
   pkill -9 -f "EngineCore" 2>/dev/null || true; sleep 5
   nvidia-smi --query-gpu=memory.used --format=csv,noheader
-done
+done; done
 exit $RC
 EOF
 RC=$?

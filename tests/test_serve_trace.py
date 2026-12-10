@@ -148,3 +148,31 @@ def test_rename_adapter(tmp_path):
     cfg = json.loads((dst / "adapter_config.json").read_text())
     assert cfg["target_modules"] == ["up_proj"] and cfg["r"] == 2
     assert cfg["modules_to_save"] == ["score"]  # only modules the adapter holds weights for
+
+
+def test_setup_variant_overrides_every_engine_and_sets_priority(tmp_path):
+    import yaml
+
+    from slim.serve import replay as rp
+
+    cfg = yaml.safe_load(open("configs/serving/tune-l40s.yaml", encoding="utf-8"))
+    for name in ("A", "B", "C"):
+        f = rp.Setup(cfg, name, tmp_path, "p4k")
+        for e in f.engines.values():
+            assert e.spec["kw"]["max_num_batched_tokens"] == 4096
+            assert e.spec["kw"]["scheduling_policy"] == "priority"
+        assert f.prio("agent") == 1 and f.prio("text") == f.prio("rerank") == 0
+        g = rp.Setup(cfg, name, tmp_path, "f16k")
+        assert all(e.spec["kw"]["max_num_batched_tokens"] == 16384 for e in g.engines.values())
+        assert g.prio("agent") == 0  # fcfs takes no priority
+        assert set(g.route) == {"agent", "text", "image", "rerank"}
+    # the config file itself is untouched by a variant
+    assert cfg["setups"]["C"]["engines"]["one"]["kw"]["max_num_batched_tokens"] == 8192
+
+
+def test_replay_summarize_search_call():
+    from slim.serve import replay as rp
+
+    q = [{"first_seq": 0, "t0": 0.0, "t1": 10.0}]
+    r = [{"seq": 1, "job": "search", "t0": 1.0, "t1": 3.0}]
+    assert rp.summarize(q, r, 0)["search_call_s"]["p50"] == 2.0
