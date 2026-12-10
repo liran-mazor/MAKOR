@@ -136,7 +136,7 @@ def test_huge_output_is_capped():
     assert len(r["stdout"]) <= 20_000
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="memory limit is Linux-only (resource)")
+@pytest.mark.skipif(sys.platform != "linux", reason="memory limit is Linux-only (RLIMIT_AS)")
 def test_memory_bomb_is_stopped():
     r = run("x = bytearray(4 * 1024**3)\nprint(len(x))", timeout=10)
     assert not r["ok"]

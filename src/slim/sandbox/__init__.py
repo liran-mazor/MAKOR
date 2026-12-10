@@ -35,10 +35,11 @@ def jail_prefix() -> list[str]:
     return [nsj, "--config", str(JAIL_CFG), *ro, "--"]
 
 
-def _limits() -> None:  # Linux only, runs in the child before exec
+def _limits() -> None:  # POSIX only, runs in the child before exec
     import resource
 
-    resource.setrlimit(resource.RLIMIT_AS, (MEM_BYTES, MEM_BYTES))
+    if sys.platform == "linux":  # macOS refuses to lower RLIMIT_AS
+        resource.setrlimit(resource.RLIMIT_AS, (MEM_BYTES, MEM_BYTES))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 

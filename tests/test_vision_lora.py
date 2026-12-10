@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from slim.train.vision_lora import (
     batch_pages,
@@ -47,7 +48,7 @@ def test_mask_hides_other_gold_pages_only():
 
 
 def test_info_nce_ignores_masked_column():
-    import torch
+    torch = pytest.importorskip("torch")
 
     from slim.train.vision_lora import info_nce
 
@@ -64,7 +65,7 @@ def test_lr_and_resize():
 
 
 def test_patch_embed_matmul_equals_conv3d():
-    import torch
+    torch = pytest.importorskip("torch")
 
     from slim.train.vision_lora import patch_embed_as_matmul
 
@@ -96,7 +97,7 @@ def test_schedule_pairs_hold_every_page_a_question_meets():
 
 
 def test_distill_kl_is_zero_when_the_student_matches_the_teacher():
-    import torch
+    torch = pytest.importorskip("torch")
 
     from slim.train.vision_lora import distill_kl
 
