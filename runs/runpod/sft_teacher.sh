@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # SFT teacher data (D27, phase 5 step 4; slim.train.sft_teacher, plan docs/notes/sft_teacher_run.md)
-# on one throwaway RunPod GPU: Qwen3.6-27B (bf16, vLLM 0.34.0) runs the frozen harness (b512, grep
-# search) on the SFT practice pool, the correct episodes are kept, and the kept turns are re-scored
+# on one throwaway RunPod GPU: Qwen3.6-27B (bf16, vLLM 0.34.0) runs the frozen harness (b512, paper
+# 1's frozen search: D67 embedder, D70 0.6B reranker) on the SFT practice pool, the correct episodes are kept, and the kept turns are re-scored
 # in the student's template with top-k teacher logprobs.
 # Safety (COST_MODEL lessons): the job runs detached on the pod (setsid nohup); every closed shard
 # goes to the private HF dataset at once; a rerun of this script on a new pod pulls the shards
 # back and skips what is done; the pod removes itself when the job ends, and an on-pod backstop
 # removes it after MAX_H + 15 min (terminateAfter is not a cost cap). The generate step stops
 # itself if, after `gate_after` episodes, the whole run projects past the config's max_hours.
-# The python tool runs in slim.sandbox without the nsjail outer wall, as the CPT dev checks (grep
-# search, a throwaway pod, no secrets on it but HF_TOKEN).
+# The python tool runs in slim.sandbox without the nsjail outer wall, as the CPT dev checks (a
+# throwaway pod, no secrets on it but HF_TOKEN).
 # Before: uv run python -m slim.train.sft_teacher stage CONFIG   (pool reports' pages only)
 #         uv run python -m slim.train.sft_teacher check CONFIG   (everything short of a GPU)
 #         commit the code and the config (a run is config + commit)
 # Run: bash runs/runpod/sft_teacher.sh [CONFIG]
-#   env: GPUS (NVIDIA H100 80GB HBM3), CLOUD (COMMUNITY), MAX_H (24), STEPS (generate filter score),
+#   env: GPUS (NVIDIA H200; picked 2026-12-10, room for the search models), CLOUD (COMMUNITY), MAX_H (24), STEPS (generate filter score),
 #        HF_DATASET (LiranMazor/makor-sft-teacher, private), POLL (600),
 #        DETACH (0; 1 = leave right after the start, the pod ends itself)
 # After: pull from HF, then  uv run --extra track python -m slim.train.sft_teacher report CONFIG --wandb
@@ -30,7 +30,11 @@ source runs/runpod/pod.sh
 NAME=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['name'])" "$CFG" | tr -d '\r')
 POOL=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['pool'])" "$CFG" | tr -d '\r')
 STAGE=data/processed/sft_teacher/stage
-for f in "$CFG" "$POOL" "$STAGE/page_labels.csv" "$STAGE/context_lines.jsonl"; do
+ADAPTER=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['generate'].get('reranker_adapter', ''))" "$CFG" | tr -d '\r')
+SEARCH_FILES=""  # paper 1's frozen search: the trained embedder and the reranker adapter
+[ -n "$ADAPTER" ] && SEARCH_FILES="data/processed/embed_model/ft-b/model data/processed/rerank_adapter/$ADAPTER/adapter"
+for f in "$CFG" "$POOL" "$STAGE/page_labels.csv" "$STAGE/context_lines.jsonl" \
+  ${ADAPTER:+data/processed/embed_model/ft-b/model/model.safetensors data/processed/rerank_adapter/$ADAPTER/adapter/adapter_model.safetensors}; do
   [ -s "$f" ] || { echo "missing $f (see the header)"; exit 1; }; done
 CODE="src/slim $CFG runs/runpod/sft_teacher.sh runs/runpod/pod.sh"
 SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -dirty)
@@ -38,11 +42,12 @@ SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -
 OUT=data/processed/sft_teacher/$NAME
 mkdir -p "$OUT"
 
-pod_up "makor-sft-teacher-$(date +%m%d-%H%M)" "${GPUS:-NVIDIA H100 80GB HBM3}" "${CLOUD:-COMMUNITY}" 1 200 "$MAX_H"
+pod_up "makor-sft-teacher-$(date +%m%d-%H%M)" "${GPUS:-NVIDIA H200}" "${CLOUD:-COMMUNITY}" 1 200 "$MAX_H"
 echo "$POD" >> "$OUT/pod_ids"
 SSH=(ssh -o ConnectTimeout=20 "${SSH[@]:1}")  # a hung connect must fail, not wait forever
 for try in 1 2 3; do
-  tar czf - src/slim "$CFG" "$POOL" "$STAGE" | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app" \
+  # shellcheck disable=SC2086  # SEARCH_FILES is a list of paths
+  tar czf - src/slim "$CFG" "$POOL" "$STAGE" $SEARCH_FILES | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app" \
     && break
   echo "shipping failed (try $try)"; [ "$try" = 3 ] && exit 1; sleep 20
 done
@@ -84,7 +89,8 @@ step "env: vLLM venv (harness_job's pin)"
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH=/root/.local/bin:$PATH
   uv venv -q -p 3.12 /venv
-  VIRTUAL_ENV=/venv uv pip install -q vllm==0.34.0 huggingface_hub pyyaml numpy
+  VIRTUAL_ENV=/venv uv pip install -q vllm==0.34.0 huggingface_hub pyyaml numpy \
+    bm25s sentence-transformers peft  # the frozen search, as runs/runpod/harness.sh
 ) > /out/env.log 2>&1 || { tail -20 /out/env.log; step "env failed"; finish FAILED; }
 /venv/bin/python -c "import torch, vllm; assert torch.cuda.is_available()
 print('torch', torch.__version__, 'vllm', vllm.__version__, torch.cuda.get_device_name())"

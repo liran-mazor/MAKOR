@@ -17,7 +17,10 @@ generate:
   max_tokens: 4096      # harness_job CFG
   max_len: 65536        # harness_job CFG; a call past it fails the episode (counted as lost)
   workers: 32           # concurrent episodes = vLLM --max-num-seqs
-  gpu_mem: 0.92
+  search: r3            # paper 1's frozen search (D67 embedder, D70 reranker, top 20); 2026-12-10
+  reranker_adapter: 06b-s0   # D70's 0.6B, data/processed/rerank_adapter/<this>/adapter
+  rr_mem: 0.05          # reranker's share of the H200 (~7 GB); the query embedder takes ~2.5 GB more
+  gpu_mem: 0.88         # teacher's share of the H200 (~124 GB: 56 GB weights, the rest KV)
   shard: 250            # episodes per pushed shard (a dead pod loses at most one open shard)
   gate_after: 250       # budget gate: after this many episodes, project the whole run...
   max_hours: 16         # ...and stop (shards kept) if it would take longer than this

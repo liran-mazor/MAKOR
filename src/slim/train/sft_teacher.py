@@ -5,9 +5,10 @@ the STUDENT's chat template, with the teacher's top-k log-probabilities per targ
 Steps, one GPU box (runs/runpod/sft_teacher.sh), one config (configs/sft/teacher.yaml):
     stage     (CPU) the pool reports' pages as a load_pages root; held-out reports never copied
     check     (CPU) everything up to the GPU: pool -> harness questions, pages, grep, rendering
-    generate  (GPU) vLLM serves the teacher; harness b512 + grep search (the D27 contest setup)
-              on every pool question; episodes in shards, each pushed to the private HF dataset
-              when it closes; a rerun pulls the shards back and skips their ids
+    generate  (GPU) vLLM serves the teacher; harness b512 + paper 1's frozen search (D67, D70;
+              the D27 contest used grep, kept as `search: grep`) on every pool question;
+              episodes in shards, each pushed to the private HF dataset when it closes; a
+              rerun pulls the shards back and skips their ids
     filter    (CPU) keep = the harness grade (code gold within TOL, abstain on unanswerable)
     score     (GPU) offline vLLM, top-k prompt logprobs on the target rows only
     report    (CPU) keep rates, score stats, storage -> stdout and W&B
@@ -148,6 +149,46 @@ def grep(gpages: dict):
         return h.grep_search(gpages[f], q, h.GREP_K)[:k]
 
     return search
+
+
+def frozen_search(cfg: dict, root: Path):
+    """Paper 1's frozen search (D67, D70): trained BGE-M3 + BM25 fused, the 0.6B reranker
+    (LoRA merged, served by vLLM) reads the top 20. The stage's pages are encoded first, into
+    the stage's own vector folder. Same query twice -> cached result, as harness_job."""
+    from slim.eval import embed_pages
+    from slim.eval import harness_job as j
+    from slim.eval.search_report import Search
+
+    g = cfg["generate"]
+    adir = PROC / "rerank_adapter" / g["reranker_adapter"]
+    base = json.loads((adir / "adapter" / "adapter_config.json").read_text())[
+        "base_model_name_or_path"]  # fmt: skip
+    merged = adir / "merged"
+    if not (merged / "config.json").exists():
+        j.merge_reranker(base, str(adir / "adapter"), merged)
+    j.serve([str(merged), "--served-model-name", "reranker", "--runner", "pooling",
+             "--max-model-len", "2048", "--gpu-memory-utilization", str(g["rr_mem"])],
+            j.RR_PORT)  # fmt: skip
+    vecs = root / "vectors" / "ft-b"
+    embed_pages.main("ft-b", root=root, out=vecs)
+    import torch
+
+    torch.cuda.empty_cache()  # the encoder's cache, before the teacher's vLLM asks for its share
+    emb, first_k = j.SEARCHES["r3"]
+    search = Search(base, rerank_url=f"http://localhost:{j.RR_PORT}", embed=emb,
+                    first_k=first_k, root=root, vec_dir=vecs)  # fmt: skip
+    for pid in search.text:  # cut every page once, before threads share
+        search.cut(pid)
+    lock, cache = threading.Lock(), {}
+
+    def safe_search(f, q, k):
+        if (f, q, k) not in cache:
+            with lock:  # shared query embedder and BM25 indexes
+                cands = search.first_stage(f, q)
+            cache[f, q, k] = search.rerank(q, cands)[:k]  # vLLM batches concurrent calls
+        return cache[f, q, k]
+
+    return safe_search
 
 
 # --- the episode ---------------------------------------------------------------------------
@@ -314,7 +355,8 @@ def generate(cfg: dict, out: Path, limit: int = 0) -> None:
     from slim.eval import harness_job as j
 
     g = cfg["generate"]
-    h.use_grep_tool()  # the D27 contest's harness: grep search, b512
+    if g["search"] == "grep":  # the D27 contest's harness; the run uses r3 (2026-12-10)
+        h.use_grep_tool()
     hub = Hub(cfg, out)
     hub.pull("episodes")
     shards = Shards(out / "episodes", g["shard"], hub)
@@ -323,8 +365,9 @@ def generate(cfg: dict, out: Path, limit: int = 0) -> None:
     print(f"{len(qs) - len(todo)} done, {len(todo)} to go", flush=True)
     if not todo:
         return
-    text, snip, gp = pages(Path(cfg.get("stage", STAGE)))
-    search = grep(gp)
+    root = Path(cfg.get("stage", STAGE))
+    text, snip, gp = pages(root)
+    search = grep(gp) if g["search"] == "grep" else frozen_search(cfg, root)  # reranker first
     j.serve(serve_args(cfg), j.POLICY_PORT)
     dog = j._Watchdog()
     post = teacher_chat(f"http://localhost:{j.POLICY_PORT}/v1", "policy",
@@ -666,7 +709,13 @@ def check(cfg: dict) -> dict:
     hq = [as_harness(q) for q in qs]
     missing = [q["id"] for q in hq if f"{q['filing']}_p{min(q['gold_pages'])}" not in text]
     nogold = [q["id"] for q in hq if q["type"] != "unanswerable" and h.number(q["answer"]) is None]
-    search = grep(gp)
+    if cfg["generate"]["search"] != "grep":  # what frozen_search loads on the pod
+        from slim.eval.search_report import EMBEDDERS
+
+        ad = PROC / "rerank_adapter" / cfg["generate"]["reranker_adapter"] / "adapter"
+        for f in (Path(EMBEDDERS["ft-b"][0]) / "model.safetensors", ad / "adapter_config.json"):
+            assert f.exists(), f"missing {f}"
+    search = grep(gp)  # a CPU smoke of the pages only; the run's search needs a GPU
     hits = [len(search(q["filing"], q["question"], h.TOP_K)) for q in hq[:50]]
     tok, tools = student_tok(cfg), tools_for_render()
     demo = {"id": "demo", "messages": [
@@ -723,6 +772,7 @@ def report(cfg: dict, out: Path, log_wandb: bool) -> dict:
         import subprocess
 
         import wandb
+
         from slim.eval.cpt_lr import flatten
         from slim.eval.track import load_env, run_id
 

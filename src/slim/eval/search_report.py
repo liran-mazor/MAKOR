@@ -59,11 +59,13 @@ class Search:
         embed: str = "ft-b",
         first_k: int = FIRST_K,  # pages the reranker reads
         sealed: bool = False,  # D75/D77: the sealed test reports and their own page vectors
+        root=None,  # another load_pages root (the SFT teacher's train reports), with...
+        vec_dir=None,  # ...its own page vectors (slim.eval.embed_pages)
     ):
-        self.pages = load_pages(True, PROC / "test" if sealed else PROC)
+        self.pages = load_pages(True, root or (PROC / "test" if sealed else PROC))
         self.text = {pid: t for v in self.pages.values() for pid, t in v}
         self.embed_model, d = EMBEDDERS[embed]
-        d = SEALED_VECS[embed] if sealed else d
+        d = vec_dir or (SEALED_VECS[embed] if sealed else d)
         self.first_k = first_k
         self.vec_ids = json.loads((d / "ids.json").read_text())
         f = d / "pages_ctx.npy"

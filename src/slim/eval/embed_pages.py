@@ -14,19 +14,20 @@ from slim.eval.search_report import EMBEDDERS, SEALED_VECS
 from slim.eval.search_test import PROC, load_pages
 
 
-def main(embed: str = "ft-b", sealed: bool = False) -> None:
-    """sealed: the sealed test reports (D75), into their own folder, encoded from scratch."""
+def main(embed: str = "ft-b", sealed: bool = False, root=None, out=None) -> None:
+    """sealed: the sealed test reports (D75), into their own folder, encoded from scratch.
+    root + out: another load_pages root (the SFT teacher's stage) into its own folder."""
     import torch
     from sentence_transformers import SentenceTransformer
 
     model, d = EMBEDDERS[embed]
-    d = SEALED_VECS[embed] if sealed else d
+    d = out or (SEALED_VECS[embed] if sealed else d)
     d.mkdir(parents=True, exist_ok=True)
     new_dir = not (d / "ids.json").exists()
     ids = [] if new_dir else json.loads((d / "ids.json").read_text())
     vecs = np.zeros((0, 1024), np.float32) if new_dir else np.load(d / "pages_ctx.npy")
     have = set(ids)
-    pages = load_pages(True, PROC / "test" if sealed else PROC)
+    pages = load_pages(True, root or (PROC / "test" if sealed else PROC))
     rows = [(pid, t) for v in pages.values() for pid, t in v if pid not in have]
     print(f"{len(ids)} pages encoded, {len(rows)} to add", flush=True)
     if not rows:

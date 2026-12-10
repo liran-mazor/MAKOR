@@ -211,3 +211,30 @@ def test_stage_copies_only_pool_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "pool", lambda cfg: [COMP | {"report": "meitav_2024_FY"}])
     with pytest.raises(AssertionError):
         s.stage({}, dst, src)
+
+
+def test_search_runs_over_the_stage_root_with_its_own_vectors(tmp_path):
+    """frozen_search's Search(root=stage, vec_dir=...): the stage's pages, not the dev set's."""
+    import numpy as np
+
+    from slim.eval.search_report import Search
+
+    (tmp_path / "pages").mkdir()
+    rows = [("acme_2024_FY_p1", "פרמיות ברוטו 3,952"), ("acme_2024_FY_p2", "הוצאות הנהלה")]
+    with (tmp_path / "page_labels.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["page_id", "file", "heading"])
+        for pid, t in rows:
+            w.writerow([pid, "acme_2024_FY.pdf", ""])
+            (tmp_path / "pages" / f"{pid}.md").write_text(t, encoding="utf-8")
+    with (tmp_path / "context_lines.jsonl").open("w", encoding="utf-8") as f:
+        for pid, _ in rows:
+            f.write(json.dumps({"page_id": pid, "context": "acme"}) + "\n")
+    vecs = tmp_path / "vectors"
+    vecs.mkdir()
+    (vecs / "ids.json").write_text(json.dumps([pid for pid, _ in rows]))
+    np.save(vecs / "pages_ctx.npy", np.eye(2, 1024, dtype=np.float32))
+    sr = Search(None, root=tmp_path, vec_dir=vecs)
+    assert set(sr.pages) == {"acme_2024_FY"}
+    assert sr.first_stage("acme_2024_FY", "פרמיות", np.eye(1, 1024, dtype=np.float32)[0])[0] == (
+        "acme_2024_FY_p1")
