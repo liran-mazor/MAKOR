@@ -19,11 +19,11 @@ generate:
   workers: 32           # concurrent episodes = vLLM --max-num-seqs
   search: r3            # paper 1's frozen search (D67 embedder, D70 reranker, top 20); 2026-12-10
   reranker_adapter: 06b-s0   # D70's 0.6B, data/processed/rerank_adapter/<this>/adapter
-  rr_mem: 0.05          # reranker's share of the H200 (~7 GB); the query embedder takes ~2.5 GB more
-  gpu_mem: 0.88         # teacher's share of the H200 (~124 GB: 56 GB weights, the rest KV)
+  rr_mem: 0.08          # reranker's share of the H100 (~6.4 GB); the query embedder takes ~2.5 GB more
+  gpu_mem: 0.84         # teacher's share of the H100 (~67 GB: 56 GB weights, the rest KV)
   shard: 250            # episodes per pushed shard (a dead pod loses at most one open shard)
   gate_after: 250       # budget gate: after this many episodes, project the whole run...
-  max_hours: 16         # ...and stop (shards kept) if it would take longer than this
+  max_hours: 20         # ...and stop (shards kept) if it would take longer than this
 
 keep:
   require_cited_ok: true    # SFT set (train_ids) needs a supported citation (2026-12-09); every

@@ -14,7 +14,7 @@
 #         uv run python -m slim.train.sft_teacher check CONFIG   (everything short of a GPU)
 #         commit the code and the config (a run is config + commit)
 # Run: bash runs/runpod/sft_teacher.sh [CONFIG]
-#   env: GPUS (NVIDIA H200; picked 2026-12-10, room for the search models), CLOUD (COMMUNITY), MAX_H (24), STEPS (generate filter score),
+#   env: GPUS (NVIDIA H100 80GB HBM3; no Community H200 on 2026-12-10), CLOUD (COMMUNITY), MAX_H (24), STEPS (generate filter score),
 #        HF_DATASET (LiranMazor/makor-sft-teacher, private), POLL (600),
 #        DETACH (0; 1 = leave right after the start, the pod ends itself)
 # After: pull from HF, then  uv run --extra track python -m slim.train.sft_teacher report CONFIG --wandb
@@ -42,7 +42,7 @@ SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -
 OUT=data/processed/sft_teacher/$NAME
 mkdir -p "$OUT"
 
-pod_up "makor-sft-teacher-$(date +%m%d-%H%M)" "${GPUS:-NVIDIA H200}" "${CLOUD:-COMMUNITY}" 1 200 "$MAX_H"
+pod_up "makor-sft-teacher-$(date +%m%d-%H%M)" "${GPUS:-NVIDIA H100 80GB HBM3}" "${CLOUD:-COMMUNITY}" 1 200 "$MAX_H"
 echo "$POD" >> "$OUT/pod_ids"
 SSH=(ssh -o ConnectTimeout=20 "${SSH[@]:1}")  # a hung connect must fail, not wait forever
 for try in 1 2 3; do
