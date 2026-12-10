@@ -66,8 +66,11 @@ def test_keep_report_rates():
     recs = [graded(COMP, {"value": "2525", "unit": 'מיליוני ש"ח', "pages": [8]}),
             graded(UNANS, {"not_in_report": True}),
             {"id": "u2", "failed": "boom", "type": "unanswerable", "writer": "w2"}]  # fmt: skip
-    rep, kept = s.keep_report(recs, qs)
-    assert kept == ["c1", "u1"]
+    rep, kept, number = s.keep_report(recs, qs)
+    assert kept == number == ["c1", "u1"]
+    rep_c, kept_c, number_c = s.keep_report(recs, qs, require_cited_ok=True)
+    assert kept_c == ["u1"] and number_c == ["c1", "u1"]  # bad-cite c1 still scored
+    assert rep_c["right_number_bad_cite"] == 1 and rep_c["kept_number_only"] == 2
     assert rep["all"] == {"asked": 4, "kept": 2, "rate": 0.5}
     assert rep["by_type"]["computed"]["kept"] == 1 and rep["by_writer"]["w2"]["asked"] == 2
     assert rep["direction_unchecked"] == {"asked": 2, "kept": 1, "rate": 0.5}

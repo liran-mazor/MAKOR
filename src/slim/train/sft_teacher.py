@@ -407,11 +407,14 @@ def keep(rec: dict, require_cited_ok: bool = False) -> bool:
 
 def keep_report(
     recs: list[dict], qs: list[dict], require_cited_ok: bool = False
-) -> tuple[dict, list[str]]:
-    """Keep rates over the asked questions (a lost or missing episode counts as not kept)."""
+) -> tuple[dict, list[str], list[str]]:
+    """Keep rates over the asked questions (a lost or missing episode counts as not kept).
+    Returns the report, the training ids, and the number-correct ids (all scored, so a
+    number-only SFT can be trained later from the same run)."""
     by_id = {r["id"]: r for r in recs}
     kept = {i for i, r in by_id.items() if keep(r, require_cited_ok)}
     cited = {i for i, r in by_id.items() if keep(r, True)}
+    number = {i for i, r in by_id.items() if keep(r, False)}
 
     def rate(sel) -> dict:
         ids = [q["id"] for q in qs if sel(q)]
@@ -420,30 +423,39 @@ def keep_report(
 
     lost = Counter("missing" if q["id"] not in by_id else "failed" for q in qs
                    if q["id"] not in by_id or by_id[q["id"]].get("failed"))  # fmt: skip
-    return {
-        "all": rate(lambda q: True),
-        "by_type": {
-            t: rate(lambda q, t=t: q["type"] == t) for t in sorted({q["type"] for q in qs})
-        },  # fmt: skip
-        "by_writer": {
-            w: rate(lambda q, w=w: q["writer"] == w) for w in sorted({q["writer"] for q in qs})
-        },  # fmt: skip
-        "direction_unchecked": rate(lambda q: not q["direction_checked"]),
-        "kept_if_cited_ok_required": len(cited),
-        "unrenderable": sum(
-            1
-            for r in by_id.values()
-            if not r.get("failed") and r["grade"]["correct"] and not renderable(r)
-        ),  # fmt: skip
-        "lost": dict(lost),
-        "require_cited_ok": require_cited_ok,
-    }, sorted(kept)
+    return (
+        {
+            "all": rate(lambda q: True),
+            "by_type": {
+                t: rate(lambda q, t=t: q["type"] == t) for t in sorted({q["type"] for q in qs})
+            },  # fmt: skip
+            "by_writer": {
+                w: rate(lambda q, w=w: q["writer"] == w) for w in sorted({q["writer"] for q in qs})
+            },  # fmt: skip
+            "direction_unchecked": rate(lambda q: not q["direction_checked"]),
+            "kept_if_cited_ok_required": len(cited),
+            "kept_number_only": len(number),
+            # right number, unsupported citation: a paper 1 finding on the teacher itself
+            "right_number_bad_cite": len(number - cited),
+            "unrenderable": sum(
+                1
+                for r in by_id.values()
+                if not r.get("failed") and r["grade"]["correct"] and not renderable(r)
+            ),  # fmt: skip
+            "lost": dict(lost),
+            "require_cited_ok": require_cited_ok,
+        },
+        sorted(kept),
+        sorted(number),
+    )
 
 
 def filter_run(cfg: dict, out: Path) -> dict:
+    """train_ids.txt: the SFT set. kept_ids.txt: every number-correct episode, all scored."""
     recs = read_jsonl(sorted((out / "episodes").glob("part-*.jsonl")))
-    rep, kept = keep_report(recs, pool(cfg), cfg["keep"]["require_cited_ok"])
-    (out / "kept_ids.txt").write_text("\n".join(kept) + "\n", encoding="utf-8")
+    rep, train, number = keep_report(recs, pool(cfg), cfg["keep"]["require_cited_ok"])
+    (out / "train_ids.txt").write_text("\n".join(train) + "\n", encoding="utf-8")
+    (out / "kept_ids.txt").write_text("\n".join(number) + "\n", encoding="utf-8")
     (out / "keep_report.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
     print(json.dumps(rep, indent=1))
     return rep
@@ -746,7 +758,7 @@ def main() -> None:
     elif a.step == "filter":
         filter_run(cfg, out)
         hub = Hub(cfg, out)
-        for f in ("kept_ids.txt", "keep_report.json"):
+        for f in ("kept_ids.txt", "train_ids.txt", "keep_report.json"):
             hub.push(out / f)
         hub.wait()
     elif a.step == "score":

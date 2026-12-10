@@ -62,14 +62,14 @@ Rerun `bash runs/runpod/sft_teacher.sh` (`STEPS="score"` to redo only the scorin
 - **Private HF dataset `LiranMazor/makor-sft-teacher`, under `sft-teacher-v1/`:**
   - `episodes/part-NNNN.jsonl` (full message logs with the teacher's thinking, grades, tokens)
   - `episodes/meta-*.json` (rate, tokens, GPU, commit)
-  - `kept_ids.txt` and `keep_report.json`
+  - `train_ids.txt` (the SFT set: right number and supported citation), `kept_ids.txt` (every right-number episode, all scored, for the number-only comparison) and `keep_report.json` (incl. `right_number_bad_cite`)
   - `scores/part-NNNN.npz` + `.index.jsonl` (id, turn, prompt length, hash of the prompt ids)
   - `logs/`
 - **Laptop:** `data/processed/sft_teacher/sft-teacher-v1/` (logs and keep report), then `report --wandb` to W&B `makor-sft` (keep rates, token totals, GPU time, tail mass).
 
 ## Open decisions
 
-- Should the keep rule also require a supported citation (`cited_ok`)? The brief says answer match only; the report gives both counts. Paper 1 is about faithfulness, so I lean yes.
+- Decided 2026-12-09: the SFT set requires a supported citation (`require_cited_ok: true`). Right-number episodes with a bad citation are still scored, for the number-only comparison (EVAL_PROTOCOL exploratory tests).
 - Target turns are `clean`: tool-call turns whose results contain no error and no rejected answer. Prose turns and failed calls stay in the history but are not trained on. The alternative is `all`.
 - Search is grep, as in the contest. The other option is the D67 stack, but its embedder was trained on these same reports.
 - GPU: H100 Community by default; the fallbacks are A100 SXM or H200 ($3.59/h, 141 GB, more episodes at once).

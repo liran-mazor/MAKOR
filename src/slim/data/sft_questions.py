@@ -669,17 +669,27 @@ def _spend_by_writer() -> dict:
     return sp
 
 
-def _overlap(final: list[dict]) -> int:
-    """Pool questions repeating an SFT pool question: same normalized text, or same page and
-    cited figures and formula (0 for the SFT pool itself)."""
+def _repeats_sft() -> callable:
+    """Predicate: the question repeats an SFT pool question (same normalized text, or same
+    page and cited figures and formula). Always False for the SFT pool itself."""
     if POOL == "sft_questions":
-        return 0
+        return lambda r: False
     prior, texts = _prior()
     keys = {(r["page"], tuple(_key(r)["key"]), r["formula"].replace(" ", ""))
             for v in prior.values() for r in v}  # fmt: skip
-    return sum(_qnorm(r["question"]) in texts
-               or (r["page"], tuple(_key(r)["key"]), r["formula"].replace(" ", "")) in keys
-               for r in final)  # fmt: skip
+
+    def rep(r: dict) -> bool:
+        k = tuple(_key(r)["key"])  # empty for unanswerables: those match on text only
+        return _qnorm(r["question"]) in texts or (
+            bool(k) and (r["page"], k, r["formula"].replace(" ", "")) in keys
+        )
+
+    return rep
+
+
+def _overlap(final: list[dict]) -> int:
+    rep = _repeats_sft()
+    return sum(rep(r) for r in final)
 
 
 def pool(*args: str) -> None:
@@ -687,7 +697,8 @@ def pool(*args: str) -> None:
     OUT.joinpath("all.jsonl").write_text(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows), "utf-8"
     )
-    use = [r for r in rows if r["usable"]]
+    rep = _repeats_sft()
+    use = [r for r in rows if r["usable"] and not rep(r)]
     # final pool: equal thirds by writer, then the dev type mix (seed 0)
     rng = random.Random(SEED)
     by = {

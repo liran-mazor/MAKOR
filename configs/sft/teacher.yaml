@@ -23,7 +23,8 @@ generate:
   max_hours: 16         # ...and stop (shards kept) if it would take longer than this
 
 keep:
-  require_cited_ok: false   # brief: answer match only; the report also counts the cited_ok keep
+  require_cited_ok: true    # SFT set (train_ids) needs a supported citation (2026-12-09); every
+                            # number-correct episode is still scored (kept_ids) for a number-only SFT
 
 score:
   top_k: 64             # see the note: covers the sampling support (top_k 20) with headroom
