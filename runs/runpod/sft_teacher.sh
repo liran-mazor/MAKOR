@@ -36,7 +36,7 @@ SEARCH_FILES=""  # paper 1's frozen search: the trained embedder and the reranke
 for f in "$CFG" "$POOL" "$STAGE/page_labels.csv" "$STAGE/context_lines.jsonl" \
   ${ADAPTER:+data/processed/embed_model/ft-b/model/model.safetensors data/processed/rerank_adapter/$ADAPTER/adapter/adapter_model.safetensors}; do
   [ -s "$f" ] || { echo "missing $f (see the header)"; exit 1; }; done
-CODE="src/slim $CFG runs/runpod/sft_teacher.sh runs/runpod/pod.sh"
+CODE="src/slim :!src/slim/serve $CFG runs/runpod/sft_teacher.sh runs/runpod/pod.sh"
 SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -dirty)
 [[ "$SHA" != *-dirty ]] || { echo "commit first: $CODE"; exit 1; }
 OUT=data/processed/sft_teacher/$NAME
@@ -47,7 +47,7 @@ echo "$POD" >> "$OUT/pod_ids"
 SSH=(ssh -o ConnectTimeout=20 "${SSH[@]:1}")  # a hung connect must fail, not wait forever
 for try in 1 2 3; do
   # shellcheck disable=SC2086  # SEARCH_FILES is a list of paths
-  tar czf - src/slim "$CFG" "$POOL" "$STAGE" $SEARCH_FILES | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app" \
+  tar czf - --exclude=src/slim/serve src/slim "$CFG" "$POOL" "$STAGE" $SEARCH_FILES | "${SSH[@]}" "mkdir -p /app /out && tar xzf - --no-same-owner -C /app" \
     && break
   echo "shipping failed (try $try)"; [ "$try" = 3 ] && exit 1; sleep 20
 done
