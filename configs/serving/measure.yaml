@@ -28,6 +28,10 @@ grid:
   r2: {concurrency: [16]}
   r3: {concurrency: [16]}
   l4: {concurrency: [16]}
+  # exploratory, added 2026-12-11 after the measurement (D89): one run on another card (RTX 4090,
+  # A40), and C on the L40S with the memory A uses filled with KV (4 + 25 GiB: C's peak = A's)
+  once: {concurrency: [16]}
+  kvmax: {concurrency: [64, 16], kv_cache_memory_bytes: 31138512896}
 
 # input format of each job: the config its adapter was trained with
 jobs:
