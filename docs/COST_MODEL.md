@@ -104,6 +104,7 @@ $/1K tasks = 1000 × mean over tasks of Σ over turns
 | Paper 3 cheaper-GPU check (D89 program item 3): 60 steps of the image-search-4b-long recipe on RunPod secure H100 NVL ($3.19/h), L40S ($1.09/h) and RTX 5090 ($1.39/h) | $0.97 (0.52 GPU-h) | measured 2026-12-06 (prices read from the pods that day); W&B `16c2b33b7330` |
 | Paper 3 serving stage 1 smoke (D89): setups A and C replayed on one RunPod L40S at $1.09/h | $2.53 | measured 2026-12-09; run dirs smoke-l40s-5, -7 |
 | Paper 3 serving stage 2 tuning (D89): A, B, C × 6 variants, three RunPod L40S Secure at $1.09/h | $4.29 (3.93 GPU-h) | measured 2026-12-10; W&B in D89 |
+| Paper 3 serving stage 2 measurement (D89): A, B, C on trace M, three L40S Secure at $1.09/h + two L4 Secure at $0.69/h | $10.71 | measured 2026-12-11; W&B in D89 |
 | Paper 3 Sonnet text for the training chart pages (D89 program item 7): Claude Sonnet 5.5, Batch API ($1 / $5 per MTok), page + six 2× tiles | $4.95 Anthropic so far (dev check $0.54; 182 of 416 pages $4.41) | measured 2026-12-06; W&B `92f468122f55` |
 | Cohere rerank check (D50 note): 3 models x 45 questions, trial key | $0 | measured 2026-11-20; a reference only, not in the harness |
 | Ingestion vision (D47): Claude Sonnet 5.5 with zoom crops on 307 chart and image-only pages, once, cached | ~$12 at API prices; $0 marginal (run on a Claude subscription) | rough, from subagent token counts (~14K tokens a page); a one-off, not in $/1K |

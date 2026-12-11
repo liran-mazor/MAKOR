@@ -193,3 +193,21 @@ def test_measure_config_is_frozen_f4k_on_half_m(tmp_path):
                 assert "concurrency" not in e.spec["kw"] and "scheduling_policy" not in e.spec["kw"]
             assert s.prio("agent") == 0
     assert all(c in cfg["trajectories"] for v in cfg["grid"].values() for c in v["concurrency"])
+
+
+def test_replay_splits():
+    from slim.serve import replay as rp
+
+    r = [
+        {"seq": 0, "job": "agent", "t0": 0.0, "t1": 5.0, "ttft": 2.0},
+        {"seq": 1, "job": "search", "t0": 1.0, "t1": 4.0},  # during the prompt read
+        {"seq": 2, "job": "search", "t0": 3.0, "t1": 3.5},  # after the first token
+    ]
+    q = [
+        {"rid": "a", "first_seq": 0, "t0": 0.0, "t1": 10.0},
+        {"rid": "b", "first_seq": 1, "t0": 0.0, "t1": 20.0},
+    ]
+    s = rp.splits(q, r, 0, {"a": 3, "b": 9})
+    assert s["search"]["busy"]["p50"] == 3.0 and s["search"]["free"]["p50"] == 0.5
+    assert s["search"]["busy_share"] == 0.5
+    assert s["e2e_short"]["p50"] == 10.0 and s["e2e_long"]["p50"] == 20.0

@@ -94,6 +94,29 @@ def summarize(questions: list[dict], requests: list[dict], warmup: int) -> dict:
     }
 
 
+def splits(questions: list[dict], requests: list[dict], warmup: int, turns: dict) -> dict:
+    """D89's pre-registered splits (same warmup rule as `summarize`). (1) Search calls and query
+    embeds that start while an agent prompt is being read (an agent turn between its start and
+    its first token) vs none. (2) Questions of short (<= 6 agent turns, from `turns`: rid ->
+    count) vs long conversations."""
+    kr = [r for r in requests if r["seq"] >= warmup]
+    reading = [(r["t0"], r["t0"] + r["ttft"]) for r in requests if r["job"] == "agent"]
+
+    def busy(t):
+        return any(a <= t < b for a, b in reading)
+
+    out = {}
+    for job in ("search", "text", "image"):
+        rs = [r for r in kr if r["job"] == job]
+        b = [r["t1"] - r["t0"] for r in rs if busy(r["t0"])]
+        f = [r["t1"] - r["t0"] for r in rs if not busy(r["t0"])]
+        out[job] = {"busy": lat(b), "free": lat(f), "busy_share": len(b) / len(rs) if rs else None}
+    kq = [q for q in questions if q["first_seq"] >= warmup]
+    out["e2e_short"] = lat(q["t1"] - q["t0"] for q in kq if turns[q["rid"]] <= 6)
+    out["e2e_long"] = lat(q["t1"] - q["t0"] for q in kq if turns[q["rid"]] > 6)
+    return out
+
+
 def turn_seed(rid: str, i: int, seed: int) -> int:
     return int(hashlib.sha256(f"{seed}|{rid}|{i}".encode()).hexdigest()[:8], 16)
 
