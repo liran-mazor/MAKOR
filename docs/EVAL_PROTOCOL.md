@@ -119,8 +119,8 @@ Side tests beside each paper's main claim. Every one is reported in the paper, n
 |---|---|---|---|---|
 | Writer study | Does a model trained on the 27B's questions score as well as one trained on Haiku's? | D92 | before any writer arm is trained | dropped 2026-12-06 (budget) before any writer arm was trained |
 | GEPA | Do tuned writer instructions cut the tries needed per kept question? | D92 | before each run | v1 did not transfer to the smoke report; v2 in D92 |
-| Serving: freed memory | On the same L40S, does C beat A when the 25 GiB it frees goes to KV (29 GiB instead of 4), at 64 and 16 streams on trace M? | D89 | after the measurement, before this run | pending |
-| Serving: card price | $ per 1K questions with C on a 24 GB RTX 4090 vs A on a 48 GB A40 (community price, 16 streams, trace M, once) | D89 | after the measurement, before this run | pending |
+| Serving: freed memory | On the same L40S, does C beat A when the 25 GiB it frees goes to KV (29 GiB instead of 4), at 64 and 16 streams on trace M? | D89 | after the measurement, before this run | +6% answers/h at 16 streams (438 vs 413), +1% at 64; once, no CI |
+| Serving: card price | $ per 1K questions with C on a 24 GB RTX 4090 vs A on a 48 GB A40 (community price, 16 streams, trace M, once) | D89 | after the measurement, before this run | $0.90 vs $1.41 per 1K community (36% cheaper); $2.35 vs $2.37 secure |
 | Data curve | How many questions are enough (text search ~560 / 1,100 / 2,000 / 4,000 of the 27B's; page image 2,234 / 4,000 / 8,000), and are fresh questions better than repeats? | D92, D89 | before training | pending |
 
 ## Statistics
