@@ -408,7 +408,10 @@ class Setup:
         self.cfg, self.name = cfg, name
         sc = cfg["setups"][name]
         seed = cfg["seed"]
-        over = cfg["grid"][variant] if variant else {}
+        # a variant's `concurrency` sets which stream counts it replays, not an engine arg
+        over = {
+            k: v for k, v in (cfg["grid"][variant] if variant else {}).items() if k != "concurrency"
+        }
         specs = {n: s | {"kw": s.get("kw", {}) | over} for n, s in sc["engines"].items()}
         self.engines = {n: Engine(n, s, workdir, seed) for n, s in specs.items()}
         self.route = {}
@@ -559,7 +562,8 @@ async def run_setup(
         res["vram_idle_mib"] = peak.now
         half = [t for t in trace["trajectories"] if t["half"] == cfg["half"]]
         runs = []
-        for conc in cfg["concurrency"]:
+        concs = (cfg["grid"][variant] if variant else {}).get("concurrency", cfg["concurrency"])
+        for conc in concs:
             n = cfg["trajectories"][conc] if isinstance(cfg["trajectories"], dict) else len(half)
             sub = half[:n]
             reqs = prepare(sub, trace["pages"], setup.fmts)
@@ -636,6 +640,8 @@ def wandb_log(run_dir: str) -> None:
     d = Path(run_dir)
     job = json.loads((d / "job.json").read_text())
     for f in sorted([*d.glob("[A-Z].json"), *d.glob("[A-Z]-*.json")]):
+        if f.stem.endswith("_log"):
+            continue
         r = json.loads(f.read_text(encoding="utf-8"))
         cfg = r["config"]
         name = f"{cfg['name']}/{f.stem}"

@@ -176,3 +176,20 @@ def test_replay_summarize_search_call():
     q = [{"first_seq": 0, "t0": 0.0, "t1": 10.0}]
     r = [{"seq": 1, "job": "search", "t0": 1.0, "t1": 3.0}]
     assert rp.summarize(q, r, 0)["search_call_s"]["p50"] == 2.0
+
+
+def test_measure_config_is_frozen_f4k_on_half_m(tmp_path):
+    import yaml
+
+    from slim.serve import replay as rp
+
+    cfg = yaml.safe_load(open("configs/serving/measure.yaml", encoding="utf-8"))
+    assert cfg["half"] == "M"
+    for name in ("A", "B", "C"):
+        for v in cfg["grid"]:
+            s = rp.Setup(cfg, name, tmp_path, v)
+            for e in s.engines.values():
+                assert e.spec["kw"]["max_num_batched_tokens"] == 4096
+                assert "concurrency" not in e.spec["kw"] and "scheduling_policy" not in e.spec["kw"]
+            assert s.prio("agent") == 0
+    assert all(c in cfg["trajectories"] for v in cfg["grid"].values() for c in v["concurrency"])
