@@ -72,12 +72,14 @@ else
   step "no runpodctl or pod id: only the laptop terminates this pod"
   selfremove() { :; }
 fi
-finish() {  # $1 = DONE or FAILED: the log goes to HF, then the pod goes
+finish() {  # $1 = DONE or FAILED: every log (job, env, steps with their vLLM output) goes to HF, then the pod goes
   touch "/out/JOB_$1"
-  /venv/bin/python -c "import os, sys
+  /venv/bin/python -c "import glob, os, sys
 from huggingface_hub import HfApi
-HfApi().upload_file(path_or_fileobj='/out/job.log', repo_id=os.environ['HF_DATASET'],
-    repo_type='dataset', path_in_repo=sys.argv[1] + '/logs/job-' + os.environ.get('RUNPOD_POD_ID', 'pod') + '.log')" \
+pod = os.environ.get('RUNPOD_POD_ID', 'pod')
+for f in glob.glob('/out/*.log'):
+    HfApi().upload_file(path_or_fileobj=f, repo_id=os.environ['HF_DATASET'], repo_type='dataset',
+        path_in_repo=sys.argv[1] + '/logs/' + pod + '/' + os.path.basename(f))" \
     "$NAME" || true
   sleep 120  # a laptop poll can still pull /out
   selfremove
@@ -107,7 +109,7 @@ for s in $STEPS; do
   python -m slim.train.sft_teacher "$s" "$CFG" --out "/out/$NAME" > "/out/$s.log" 2>&1
   rc=$?
   pkill -f '[v]llm serve' || true
-  tail -n 5 "/out/$s.log"
+  tail -n 40 "/out/$s.log"
   [ "$rc" = 2 ] && { step "$s: stopped by the budget gate (shards kept on HF)"; finish FAILED; }
   [ "$rc" = 0 ] || { step "$s: FAILED ($rc)"; finish FAILED; }
 done
