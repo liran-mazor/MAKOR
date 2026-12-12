@@ -104,6 +104,9 @@ for t in 1 2 3; do
   step "weight download try $t failed"; [ "$t" = 3 ] && finish FAILED
 done
 export PYTHONPATH=/app/src PATH=/venv/bin:$PATH OPENBLAS_NUM_THREADS=1
+# flashinfer JIT-builds its sampler and fails on this image (CUDA 12.8 toolkit, torch cu130):
+# the PyTorch sampler, as runs/runpod/serve_bench.sh
+export VLLM_USE_FLASHINFER_SAMPLER=0
 for s in $STEPS; do
   step "$s"
   python -m slim.train.sft_teacher "$s" "$CFG" --out "/out/$NAME" > "/out/$s.log" 2>&1
