@@ -297,6 +297,8 @@ class Engine:
             "max_num_seqs": vc.scheduler_config.max_num_seqs,
             "prefix_caching": vc.cache_config.enable_prefix_caching,
             "max_model_len": vc.model_config.max_model_len,
+            "async_scheduling": vc.scheduler_config.async_scheduling,
+            "scheduler_cls": str(vc.scheduler_config.scheduler_cls),
         }
         if sp.get("vision_fp32"):
             from slim.serve import vision_fp32 as vf
