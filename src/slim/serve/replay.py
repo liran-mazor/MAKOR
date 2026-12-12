@@ -450,10 +450,16 @@ class Setup:
         return e, e.loras[j]
 
     def prio(self, job) -> int:
-        """vLLM priority (lower runs first): agent turns 1, search requests 0, under priority
-        scheduling only (fcfs takes no priority)."""
+        """vLLM priority (lower runs first), under priority scheduling only (fcfs takes none):
+        agent turns 1, search requests 0; with `makor_sched.protect: embed`, query embeds 0,
+        reranks 1, agent turns 2."""
         e, _ = self.route[job]
-        return int(job == "agent" and e.spec["kw"].get("scheduling_policy") == "priority")
+        kw = e.spec["kw"]
+        if kw.get("scheduling_policy") != "priority":
+            return 0
+        if (kw.get("additional_config") or {}).get("makor_sched", {}).get("protect") == "embed":
+            return {"text": 0, "image": 0, "rerank": 1}.get(job, 2)
+        return int(job == "agent")
 
     async def start(self) -> dict:
         """Engines one after another (each sizes its memory with the others already loaded),

@@ -48,3 +48,9 @@ def test_patch_source_replaces_both_caps():
 def test_search_by_lora_name():
     assert s.is_search("text") and s.is_search("rerank") and s.is_search(None)
     assert not s.is_search("agent")
+
+
+def test_protect_embed_limits_reranks():
+    assert s.protected("text", "embed") and s.protected("image", "embed")
+    assert not s.protected("rerank", "embed") and not s.protected("agent", "embed")
+    assert s.protected("rerank") and not s.protected("agent")

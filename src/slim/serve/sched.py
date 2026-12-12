@@ -15,7 +15,9 @@ decodes and every search request are untouched), picked per engine by
 
 Searches are put ahead of agent turns in the waiting queue by `scheduling_policy: priority`
 (replay gives agent turns priority 1, searches 0). A search request is any request whose LoRA is
-not `agent` (the canary's no-LoRA requests count as searches).
+not `agent` (the canary's no-LoRA requests count as searches). With `protect: embed` the modes
+make room for query embeds only, and limit rerank prefills like agent prefills (round 2: the
+round-1 logs showed embeds waiting behind other streams' reranks, not behind agent prompts).
 
 Patch: vLLM's `Scheduler.schedule` source, with its two `long_prefill_token_threshold` caps (running
 loop, waiting loop) replaced by a call to `_makor_cap`; refuses any other vLLM version or a source
@@ -42,6 +44,14 @@ CALL = (
 
 def is_search(lora_name: str | None) -> bool:
     return lora_name != "agent"
+
+
+def protected(lora_name: str | None, protect: str = "search") -> bool:
+    """Requests the mode makes room for: every search request (`search`), or only query embeds
+    (`embed`: text and image LoRAs; then reranks are limited like agent prefills)."""
+    if protect == "embed":
+        return lora_name in ("text", "image")
+    return is_search(lora_name)
 
 
 def allowance(cfg: dict, budget: int, search_tokens: int, agent_tokens: int) -> int | None:
@@ -119,15 +129,17 @@ def _build(async_: bool):
         def schedule(self, *a, **kw):
             cfg = (self.vllm_config.additional_config or {}).get("makor_sched", {})
             reqs = [*self.waiting, *self.running]
-            s = sum(pending(r) for r in reqs if is_search(name(r)))
-            g = sum(pending(r) for r in reqs if not is_search(name(r)))
+            p = cfg.get("protect", "search")
+            s = sum(pending(r) for r in reqs if protected(name(r), p))
+            g = sum(pending(r) for r in reqs if not protected(name(r), p))
             self._makor_cfg = cfg
             self._makor_left = allowance(cfg, self.max_num_scheduled_tokens, s, g)
             self._makor_waiting = set(id(r) for r in self.waiting)
             return self._schedule(*a, **kw)
 
         def _makor_cap(self, request, n, threshold):
-            agent_prefill = not is_search(name(request)) and pending(request) > 0
+            p = self._makor_cfg.get("protect", "search")
+            agent_prefill = not protected(name(request), p) and pending(request) > 0
             n, self._makor_left = cap(
                 self._makor_cfg, n, threshold, agent_prefill, self._makor_left,
                 id(request) in self._makor_waiting,
