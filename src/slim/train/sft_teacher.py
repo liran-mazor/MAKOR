@@ -42,6 +42,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -368,19 +369,53 @@ def generate(cfg: dict, out: Path, limit: int = 0) -> None:
     root = Path(cfg.get("stage", STAGE))
     text, snip, gp = pages(root)
     search = grep(gp) if g["search"] == "grep" else frozen_search(cfg, root)  # reranker first
-    j.serve(serve_args(cfg), j.POLICY_PORT)
+    pol, plock, restarts = [j.serve(serve_args(cfg), j.POLICY_PORT)], threading.Lock(), [0]
     dog = j._Watchdog()
+
+    def healthy() -> bool:
+        try:
+            urllib.request.urlopen(f"http://localhost:{j.POLICY_PORT}/health", timeout=10)
+            return True
+        except Exception:  # noqa: BLE001 - refused, 500 (engine dead) or timeout
+            return False
+
+    def restart() -> bool:
+        """The teacher's vLLM died mid-run (CUBLAS fault, H100 NVL, 2026-12-12) and every later
+        episode failed as lost: bring it back, up to g["max_restarts"] times."""
+        with plock:
+            if healthy():  # another worker already restarted it
+                return True
+            if restarts[0] >= g["max_restarts"]:
+                return False
+            restarts[0] += 1
+            old = pol[0]
+            if old.poll() is None:
+                old.terminate()
+                try:
+                    old.wait(60)
+                except subprocess.TimeoutExpired:
+                    old.kill()
+            print(f"policy vLLM down (exit {old.returncode}): restart {restarts[0]}", flush=True)
+            pol[0] = j.serve(serve_args(cfg), j.POLICY_PORT)
+            dog.kick()
+            return True
+
     post = teacher_chat(f"http://localhost:{j.POLICY_PORT}/v1", "policy",
                         max_tokens=g["max_tokens"], **cfg["sampling"],
                         **j.BUDGET[g["budget"]])  # fmt: skip
-    t0, n, tok, stop = time.time(), [0], Counter(), threading.Event()
+    t0, n, tok, stop, down = time.time(), [0], Counter(), threading.Event(), threading.Event()
 
-    def one(q):
-        if stop.is_set():
+    def one(q, tries=2):
+        if stop.is_set() or down.is_set():
             return
         try:
             rec = episode(q, post, search, text, snip)
         except Exception as e:  # noqa: BLE001 - a lost episode is recorded, not retried
+            if not healthy():  # the server failed, not the episode: never recorded, retried
+                if tries and restart():
+                    return one(q, tries - 1)
+                down.set()  # out of restarts: stop, the unrecorded ids are left for a rerun
+                return
             rec = {"id": q["id"], "failed": repr(e)[:300]} | {
                 k: q[k] for k in ("writer", "type", "report", "direction_checked")
             }
@@ -411,6 +446,8 @@ def generate(cfg: dict, out: Path, limit: int = 0) -> None:
             "seconds": round(time.time() - t0),
             **tok,
             "stopped_by_gate": stop.is_set(),
+            "policy_restarts": restarts[0],
+            "stopped_server_down": down.is_set(),
             "serve": serve_args(cfg),
             "sha": os.environ.get("GIT_SHA"),
             "gpu": os.environ.get("RUNPOD_GPU_NAME") or gpu_name(),
@@ -419,6 +456,8 @@ def generate(cfg: dict, out: Path, limit: int = 0) -> None:
         path.write_text(json.dumps(meta, indent=1), encoding="utf-8")
         hub.push(path)
         hub.wait()
+    if down.is_set():
+        sys.exit(f"policy vLLM down after {restarts[0]} restarts: rerun to finish the rest")
     if stop.is_set():
         sys.exit(2)
 
@@ -644,7 +683,7 @@ def score(cfg: dict, out: Path, limit: int = 0) -> None:
     llm = LLM(model=cfg["teacher"], revision=cfg["teacher_revision"], dtype="bfloat16",
               max_model_len=s["max_len"], gpu_memory_utilization=s["gpu_mem"],
               max_logprobs=k, enable_prefix_caching=True, language_model_only=True,
-              seed=cfg["seed"])  # fmt: skip
+              max_num_seqs=s["max_seqs"], seed=cfg["seed"])  # fmt: skip
     reuse = s["prefix_cache"]
 
     def run(batch: list[tuple], no_cache: bool) -> list:
@@ -769,8 +808,6 @@ def report(cfg: dict, out: Path, log_wandb: bool) -> dict:
     print(json.dumps(res, indent=1))
     (out / "report.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
     if log_wandb:
-        import subprocess
-
         import wandb
 
         from slim.eval.cpt_lr import flatten
@@ -798,6 +835,8 @@ def main() -> None:
     p.add_argument("--wandb", action="store_true")
     a = p.parse_args()
     cfg = load_cfg(a.config)
+    if a.limit:  # a short test never mixes into the real run's shards on the hub
+        cfg["name"] += f"-smoke{a.limit}"
     out = a.out or LOCAL / cfg["name"]
     if a.step == "stage":
         print(stage(cfg), "pages staged in", STAGE)

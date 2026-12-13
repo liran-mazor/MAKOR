@@ -2,7 +2,7 @@
 # practice pool, correct episodes kept, kept turns re-scored in the student's template with top-k
 # teacher logprobs. Code: src/slim/train/sft_teacher.py. Plan: docs/notes/sft_teacher_run.md.
 # Run: bash runs/runpod/sft_teacher.sh configs/sft/teacher.yaml
-name: sft-teacher-v1
+name: sft-teacher-v2   # v1 (2026-12-12): the teacher's vLLM died mid-run, 7,907 episodes lost
 teacher: Qwen/Qwen3.6-27B
 teacher_revision: 1cda14dd71a3f47115850eb790f416f165da1cb5   # main on 2026-12-09
 student: Qwen/Qwen3.5-4B
@@ -24,6 +24,7 @@ generate:
   shard: 250            # episodes per pushed shard (a dead pod loses at most one open shard)
   gate_after: 250       # budget gate: after this many episodes, project the whole run...
   max_hours: 20         # ...and stop (shards kept) if it would take longer than this
+  max_restarts: 3       # the teacher's vLLM dies mid-run: restart it and retry, at most this often
 
 keep:
   require_cited_ok: true    # SFT set (train_ids) needs a supported citation (2026-12-09); every
@@ -34,6 +35,7 @@ score:
   targets: clean        # turns with a tool call and no error / rejected answer in its results
   max_len: 65536
   gpu_mem: 0.90
+  max_seqs: 256         # vLLM's 1024 default needs more Mamba cache blocks than an H100 NVL has (595)
   shard: 250            # kept episodes per score shard
   group: 16             # episodes scored together, turn by turn, so their history stays cached
   prefix_cache: true    # self-checked on the first group against a no-cache pass

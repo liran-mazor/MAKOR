@@ -16,18 +16,20 @@
 # Run: bash runs/runpod/sft_teacher.sh [CONFIG]
 #   env: GPUS (NVIDIA H100 80GB HBM3; no Community H200 on 2026-12-10), CLOUD (COMMUNITY), MAX_H (24), STEPS (generate filter score),
 #        HF_DATASET (LiranMazor/makor-sft-teacher, private), POLL (600),
-#        DETACH (0; 1 = leave right after the start, the pod ends itself)
+#        DETACH (0; 1 = leave right after the start, the pod ends itself),
+#        LIMIT (0; N = a short test on the first N questions, under the name <name>-smokeN)
 # After: pull from HF, then  uv run --extra track python -m slim.train.sft_teacher report CONFIG --wandb
 # Needs RUNPOD_API_KEY and HF_TOKEN in .env.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CFG=${1:-configs/sft/teacher.yaml}
 MAX_H=${MAX_H:-24} POLL=${POLL:-600} DETACH=${DETACH:-0}
-STEPS=${STEPS:-generate filter score}
+STEPS=${STEPS:-generate filter score} LIMIT=${LIMIT:-0}
 HF_DATASET=${HF_DATASET:-LiranMazor/makor-sft-teacher}
 export MIN_CUDA=${MIN_CUDA:-13.0}  # vLLM 0.34 wheels need a CUDA 13 driver
 source runs/runpod/pod.sh
 NAME=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['name'])" "$CFG" | tr -d '\r')
+[ "$LIMIT" = 0 ] || NAME=$NAME-smoke$LIMIT  # as slim.train.sft_teacher --limit
 POOL=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['pool'])" "$CFG" | tr -d '\r')
 STAGE=data/processed/sft_teacher/stage
 ADAPTER=$(python -c "import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))['generate'].get('reranker_adapter', ''))" "$CFG" | tr -d '\r')
@@ -55,9 +57,9 @@ done
   "${SSH[@]}" "cat > /app/.env"
 "${SSH[@]}" "cat > /app/job.sh" <<'EOF'
 #!/usr/bin/env bash
-# on the pod: bash /app/job.sh CFG NAME MAX_H "STEPS"
+# on the pod: bash /app/job.sh CFG NAME MAX_H "STEPS" LIMIT
 set -uo pipefail
-CFG=$1 NAME=$2 MAX_H=$3 STEPS=$4
+CFG=$1 NAME=$2 MAX_H=$3 STEPS=$4 LIMIT=$5
 step() { echo "[$(date -u +%FT%TZ)] $*"; }
 cd /app
 set -a; . ./.env; set +a
@@ -109,7 +111,7 @@ export PYTHONPATH=/app/src PATH=/venv/bin:$PATH OPENBLAS_NUM_THREADS=1
 export VLLM_USE_FLASHINFER_SAMPLER=0
 for s in $STEPS; do
   step "$s"
-  python -m slim.train.sft_teacher "$s" "$CFG" --out "/out/$NAME" > "/out/$s.log" 2>&1
+  python -m slim.train.sft_teacher "$s" "$CFG" --out "/out/$NAME" --limit "$LIMIT" > "/out/$s.log" 2>&1
   rc=$?
   pkill -f '[v]llm serve' || true
   tail -n 40 "/out/$s.log"
@@ -119,7 +121,7 @@ done
 step "all done"
 finish DONE
 EOF
-"${SSH[@]}" "setsid nohup bash /app/job.sh '$CFG' '$NAME' '$MAX_H' '$STEPS' > /out/job.log 2>&1 < /dev/null &"
+"${SSH[@]}" "setsid nohup bash /app/job.sh '$CFG' '$NAME' '$MAX_H' '$STEPS' '$LIMIT' > /out/job.log 2>&1 < /dev/null &"
 echo "job started detached on pod $POD (records go to $HF_DATASET/$NAME)"
 if [ "$DETACH" = 1 ]; then
   POD=""  # the pod ends itself; the EXIT trap must not terminate it
