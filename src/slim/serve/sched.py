@@ -12,6 +12,9 @@ decodes and every search request are untouched), picked per engine by
 - `chunk`: an agent prefill takes at most `chunk` tokens per step, always.
 - `first`: while search tokens are pending, agent prefills pause (agent decodes go on).
 - `base`: no limit (the patched scheduler doing what vLLM does; checks the patch costs nothing).
+- `limit` (optional, any mode): limited prefills take at most `limit` tokens per step in total,
+  always, so every step is short (round 3: what is left of the embed wait is the step already
+  running, plus the one queued ahead with async scheduling).
 
 Searches are put ahead of agent turns in the waiting queue by `scheduling_policy: priority`
 (replay gives agent turns priority 1, searches 0). A search request is any request whose LoRA is
@@ -59,13 +62,18 @@ def allowance(cfg: dict, budget: int, search_tokens: int, agent_tokens: int) -> 
     mode = cfg.get("mode", "base")
     if mode not in MODES:
         raise ValueError(f"makor_sched mode {mode!r} not in {MODES}")
+    limit = cfg.get("limit")  # optional: a cap on limited prefills every step, always
     if mode in ("base", "chunk") or search_tokens <= 0:
-        return None
-    if mode == "first":
-        return 0
-    if mode == "reserve":
-        return max(0, budget - int(cfg["reserve"]))
-    return budget * agent_tokens // (agent_tokens + search_tokens)  # share
+        a = None
+    elif mode == "first":
+        a = 0
+    elif mode == "reserve":
+        a = max(0, budget - int(cfg["reserve"]))
+    else:
+        a = budget * agent_tokens // (agent_tokens + search_tokens)  # share
+    if limit is None:
+        return a
+    return int(limit) if a is None else min(a, int(limit))
 
 
 def cap(cfg: dict, n: int, threshold: int, agent_prefill: bool, left: int | None,

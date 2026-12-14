@@ -54,3 +54,9 @@ def test_protect_embed_limits_reranks():
     assert s.protected("text", "embed") and s.protected("image", "embed")
     assert not s.protected("rerank", "embed") and not s.protected("agent", "embed")
     assert s.protected("rerank") and not s.protected("agent")
+
+
+def test_limit_caps_every_step():
+    assert s.allowance({"mode": "base", "limit": 1152}, 4096, 0, 900) == 1152
+    assert s.allowance({"mode": "reserve", "reserve": 1216, "limit": 1152}, 4096, 50, 900) == 1152
+    assert s.allowance({"mode": "first", "limit": 1152}, 4096, 50, 900) == 0
