@@ -51,9 +51,16 @@ RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"p
   json "d['pod']['costPerHr']" | tr -d '\r')
 END=$(python -c "print(int($T0 + ${MAX_H:-2} * 3600))")
 echo "shipping code, configs, pairs and adapters ($ADAPTERS)"
-tar czf - src/slim/__init__.py src/slim/train src/slim/eval/__init__.py \
-  src/slim/eval/p3_heldout.py "$JOB" $CFGS $FILES $DONE |
-  "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"
+# one ssh stream per adapter (one stream has crawled at <1 MB/s); a stalled upload must not keep
+# a paid pod idle
+"${SSH[@]}" "mkdir -p /app"
+ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship src/slim/__init__.py src/slim/train src/slim/eval/__init__.py src/slim/eval/p3_heldout.py \
+  "$JOB" $CFGS "$D/cands.jsonl" "$D/pages.json" $DONE
+SHIPS=""
+for a in $ADAPTERS; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
+  SHIPS="$SHIPS $!"; done
+for p in $SHIPS; do wait "$p"; done
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
 "${SSH[@]}" bash -s -- "$D" "$OUT" "$LIMIT" "$SHA" "$MODELS" "$ARMS" <<'EOF'
 set -euo pipefail
