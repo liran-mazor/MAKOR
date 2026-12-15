@@ -1,6 +1,10 @@
 import random
+import re
+from pathlib import Path
 
 import numpy as np
+import pytest
+import yaml
 
 from slim.train import text_lora as tl
 
@@ -52,3 +56,82 @@ def test_rerank_prompt_ends_with_empty_think():
 
 def test_specialist_query_is_the_card_format():
     assert tl.instruct_query("Task", "שאלה") == "Instruct: Task\nQuery:שאלה"
+
+
+# ---------------------------------------------------------------- early exit (D89)
+
+
+def _tiny(seed: int = 0):
+    """A random 8-layer Qwen3.5 (3 linear-attention + 1 full-attention layers, twice) on CPU."""
+    torch = pytest.importorskip("torch")
+    tf = pytest.importorskip("transformers")
+    text = dict(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=8,
+                num_attention_heads=4, num_key_value_heads=2, head_dim=8, linear_num_key_heads=2,
+                linear_num_value_heads=4, linear_key_head_dim=8, linear_value_head_dim=8,
+                linear_conv_kernel_dim=4, pad_token_id=0, bos_token_id=1, eos_token_id=2,
+                layer_types=["linear_attention"] * 3 + ["full_attention"]
+                + ["linear_attention"] * 3 + ["full_attention"])  # fmt: skip
+    vis = dict(depth=1, hidden_size=16, intermediate_size=32, num_heads=2, out_hidden_size=32,
+               patch_size=2, spatial_merge_size=1, temporal_patch_size=1,
+               num_position_embeddings=16)  # fmt: skip
+    torch.manual_seed(seed)
+    cfg = tf.Qwen3_5Config(text_config=text, vision_config=vis)
+    return torch, tf.Qwen3_5ForConditionalGeneration(cfg).eval()
+
+
+def _lora(torch, model):
+    """The exit run's LoRA targets on the tiny model, with non-zero weights (B starts at 0)."""
+    peft = pytest.importorskip("peft")
+    cfg = yaml.safe_load(
+        (Path(__file__).parents[1] / "configs/p3/rerank-4b-exit16.yaml").read_text("utf-8")
+    )
+    pm = peft.get_peft_model(
+        model, peft.LoraConfig(r=2, lora_alpha=2, target_modules=cfg["lora"]["target_regex"])
+    )
+    for n, p in pm.named_parameters():
+        if "lora_B" in n:
+            torch.nn.init.normal_(p, std=0.5)
+    return pm.eval()
+
+
+def test_exit_reads_the_final_norm_on_the_exit_layer():
+    torch, m = _tiny()
+    ids = torch.randint(3, 64, (2, 11))
+    with torch.no_grad():
+        full = m.model(input_ids=ids, output_hidden_states=True)
+        want = m.model.language_model.norm(full.hidden_states[4])
+        assert tl.exit_at(m, 4) is m and len(m.model.language_model.layers) == 4
+        got = m.model(input_ids=ids).last_hidden_state
+    assert torch.equal(got, want)
+    assert not torch.allclose(got, full.last_hidden_state)
+    for n in (0, 5):  # 4 layers are left
+        with pytest.raises(ValueError):
+            tl.exit_at(m, n)
+
+
+def test_exit_adapter_holds_the_kept_layers_only():
+    torch, m = _tiny()
+    pm = _lora(torch, tl.exit_at(m, 4))
+    names = [n for n, _ in pm.named_parameters() if "lora_" in n]
+    assert {int(re.search(r"layers\.(\d+)\.", n).group(1)) for n in names} == {0, 1, 2, 3}
+    assert any("linear_attn.in_proj_qkv" in n for n in names)  # both layer types are in the cut
+    assert any("self_attn.q_proj" in n for n in names)
+
+
+def test_full_depth_adapter_on_the_cut_model_is_its_own_layer_readout(tmp_path):
+    """The dev check's control arm: the full-depth adapter read at the exit layer."""
+    peft = pytest.importorskip("peft")
+    torch, m = _tiny()
+    pm = _lora(torch, m)
+    pm.save_pretrained(tmp_path)
+    ids = torch.randint(3, 64, (2, 11))
+    with torch.no_grad():
+        h = m.model(input_ids=ids, output_hidden_states=True).hidden_states[4]
+        want = m.model.language_model.norm(h)
+        base = _tiny()[1]  # the same weights (seed), no adapter
+        plain = tl.exit_at(_tiny()[1], 4).model(input_ids=ids).last_hidden_state
+        with pytest.warns(UserWarning, match="unexpected"):  # the adapter's layers 4-7
+            cut = peft.PeftModel.from_pretrained(tl.exit_at(base, 4), tmp_path).eval()
+        got = cut.base_model.model.model(input_ids=ids).last_hidden_state
+    assert torch.allclose(got, want, atol=1e-6)
+    assert not torch.allclose(got, plain, atol=1e-3)  # the adapter is on

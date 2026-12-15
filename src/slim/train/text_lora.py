@@ -19,6 +19,8 @@ Qwen3-Reranker as a one-logit seq-cls model with its head trained (D52).
     python -m slim.train.text_lora CFG --data DIR --out DIR [--max-steps N]   # GPU job
 OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json;
 `save_every: N` in the config also keeps adapter_s<step>/ every N steps (a held-out curve).
+`exit_layer: N` (one base only; D89 early-exit rerank) cuts the language model to its first N
+layers before the LoRA is attached: the final norm and LM head then read layer N's output.
 Streams to W&B (makor-search, group p3-train): config, commit (GIT_SHA), seed, loss per step.
 `Arm` holds each arm's input format and scoring; held-out scoring (slim.eval.p3_heldout) encodes
 through it too, so a trained adapter is scored exactly as it was trained.
@@ -107,6 +109,16 @@ def instruct_query(task: str, query: str) -> str:
     return f"Instruct: {task}\nQuery:{query}"
 
 
+def exit_at(model, n: int):
+    """Early exit: keep the language model's first n layers. Its forward runs the layer list and
+    then the final norm, so `last_hidden_state` becomes norm(layer n's output)."""
+    lm = model.model.language_model
+    if not 0 < n <= len(lm.layers):
+        raise ValueError(f"exit_layer {n} not in 1..{len(lm.layers)}")
+    lm.layers = lm.layers[:n]
+    return model
+
+
 def load_base(cfg: dict):
     """The arm's tokenizer (right padding) and model on the GPU, before any LoRA."""
     import torch
@@ -126,6 +138,8 @@ def load_base(cfg: dict):
         cfg["model"], revision=cfg["revision"], dtype=getattr(torch, cfg["dtype"]),
         attn_implementation=cfg["attn"]).to("cuda")  # fmt: skip
     model.config.use_cache = False
+    if cfg.get("exit_layer"):
+        exit_at(model, cfg["exit_layer"])
     return tok, model
 
 
