@@ -71,6 +71,14 @@ grid:
               scheduler_cls: slim.serve.sched.MakorScheduler,
               additional_config: {makor_sched: {mode: reserve, reserve: 1216, protect: embed,
                                                 limit: 1152}}}
+
+  # round 4 (2026-12-15, after the Fable reports, before these runs): C's KV pool (4 GiB under the
+  # equal-KV rule) evicts the agent's cached prefixes at 16 streams. Pool size, and reranking the
+  # first 10 of the 20 candidates (the 5 the agent saw + 5 seeded) at 4 GiB
+  kv8: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 8589934592}
+  kv12: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 12884901888}
+  kv16: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 17179869184}
+  k10: {max_num_batched_tokens: 4096, rerank_k: 10}
 jobs:
   A:
     text: configs/p3/text-search-qwen3-embedding-4b.yaml

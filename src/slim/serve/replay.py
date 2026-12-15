@@ -433,10 +433,11 @@ class Setup:
         self.cfg, self.name = cfg, name
         sc = cfg["setups"][name]
         seed = cfg["seed"]
-        # a variant's `concurrency` sets which stream counts it replays, not an engine arg
-        over = {
-            k: v for k, v in (cfg["grid"][variant] if variant else {}).items() if k != "concurrency"
-        }
+        # a variant's `concurrency` sets which stream counts it replays and `rerank_k` how many of
+        # a search's candidates are reranked (the first k); neither is an engine arg
+        g = cfg["grid"][variant] if variant else {}
+        over = {k: v for k, v in g.items() if k not in ("concurrency", "rerank_k")}
+        self.rerank_k = g.get("rerank_k")
         specs = {n: s | {"kw": s.get("kw", {}) | over} for n, s in sc["engines"].items()}
         self.engines = {n: Engine(n, s, workdir, seed) for n, s in specs.items()}
         self.route = {}
@@ -530,7 +531,8 @@ class Setup:
                 ti += 1
                 continue
             n = seq[0] - 1
-            seq[0] += 1 + len(s["pairs"])  # text + image + the K pairs
+            pairs = s["pairs"][: self.rerank_k] if self.rerank_k else s["pairs"]
+            seq[0] += 1 + len(pairs)  # text + image + the K pairs
 
             async def timed(job, coro, n=n):
                 t0 = time.perf_counter()
@@ -546,7 +548,7 @@ class Setup:
             )
             er, lr = self.lora("rerank")
             pr = self.prio("rerank")
-            await timed("rerank", asyncio.gather(*[er.score(p, lr, pr) for p in s["pairs"]]))
+            await timed("rerank", asyncio.gather(*[er.score(p, lr, pr) for p in pairs]))
             log["requests"].append(
                 {"seq": n, "job": "search", "t0": t_search, "t1": time.perf_counter()}
             )
