@@ -1,0 +1,59 @@
+# Smoke of configs/serving/exit-l40s.yaml (same grid and engine): the early-exit canaries, 16
+# trajectories at 16 streams and a few served pairs. Checks the patches; its numbers are not results.
+# Run: POD_NAME=makor-p3-exit-serving SETUPS=C VARIANTS="tdm exit16" PAIRS=C-exit16 PAIRS_LIMIT=8 \
+#   bash runs/runpod/serve_bench.sh configs/serving/exit-smoke-l40s.yaml exit-smoke-l40s-C
+name: exit-smoke-l40s
+smoke: true
+trace: data/processed/serving/trace_r3_dev.json.gz   # python -m slim.serve.trace build
+trace_sha256: bbfd6cb85a71864d8a366e6a1643f45d73785a5a2d33fd33e4c39b827c44cbfa
+half: T                   # tuning half; M is not touched
+seed: 0
+warmup_requests: 50       # oneengine_design.md s3
+concurrency: [16]
+trajectories: {16: 16}   # smoke: the first 16 of trace T's fixed order
+vram_poll_s: 0.1
+sampling: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 1.5}  # the source run's
+agent_lora_note: >-
+  agent = a copy of the text-search-4b adapter registered as its own LoRA; paper 1's agent LoRA
+  does not exist yet. Turns are teacher-forced to their logged length, so its weights do not
+  change the work done.
+
+# `exit.lora` is the engine's name for the rerank LoRA (engine name - job). `loras` swaps the
+# rerank adapter; its input format is unchanged (rerank-4b-exits.yaml = rerank-4b.yaml + exits).
+grid:
+  f4k: {max_num_batched_tokens: 4096}
+  tdm: {max_num_batched_tokens: 4096, async_scheduling: true,
+        scheduler_cls: slim.serve.sched.MakorAsyncScheduler,
+        additional_config: {makor_sched: {mode: base, exit: {lora: one-rerank, layer: 32}}}}
+  exit16: {max_num_batched_tokens: 4096, async_scheduling: true,
+           scheduler_cls: slim.serve.sched.MakorAsyncScheduler,
+           additional_config: {makor_sched: {mode: base, exit: {lora: one-rerank, layer: 16}}},
+           loras: {rerank: {path: data/processed/p3/rerank-4b-exits/adapter}}}
+  exit24: {max_num_batched_tokens: 4096, async_scheduling: true,
+           scheduler_cls: slim.serve.sched.MakorAsyncScheduler,
+           additional_config: {makor_sched: {mode: base, exit: {lora: one-rerank, layer: 24}}},
+           loras: {rerank: {path: data/processed/p3/rerank-4b-exits/adapter}}}
+jobs:
+  C:
+    text: configs/p3/text-search-4b.yaml
+    image: configs/p3/image-search-4b-long.yaml
+    rerank: configs/p3/rerank-4b.yaml
+
+# The engine of configs/serving/fix-l40s.yaml's setup C, unchanged (4 GiB KV, max_num_seqs 128).
+setups:
+  C:
+    engines:
+      one:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: generate
+        vision_fp32: true     # D89 build #2
+        loras:
+          agent: {path: data/processed/p3/text-search-4b/adapter}   # stand-in, see agent_lora_note
+          text: {path: data/processed/p3/text-search-4b/adapter}
+          image: {path: data/processed/vision_pilot/image-search-4b-long/adapter}
+          rerank: {path: data/processed/p3/rerank-4b/adapter}
+        kw: {dtype: bfloat16, max_model_len: 32768, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 4, max_lora_rank: 32, gpu_memory_utilization: 0.9,
+             kv_cache_memory_bytes: 4294967296, limit_mm_per_prompt: {image: 1, video: 0},
+             mm_encoder_attn_backend: TORCH_SDPA}

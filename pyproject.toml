@@ -44,6 +44,7 @@ train = [
 [project.entry-points."vllm.general_plugins"]
 makor_last_hidden = "slim.serve.lasthidden:register"
 makor_vision_fp32 = "slim.serve.vision_fp32:register"
+makor_early_exit = "slim.serve.earlyexit:register"
 
 [build-system]
 requires = ["uv_build>=0.12.19,<0.13.0"]

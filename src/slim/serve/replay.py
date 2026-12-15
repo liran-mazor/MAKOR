@@ -20,8 +20,14 @@ scheduling agent turns get priority 1 and search requests 0, so searches go firs
 `warmup_requests` engine requests are discarded, and so is every question that started among
 them.
 
+Early-exit rerank (D89 rerank-cost test 3): a variant with `makor_sched.exit` (slim.serve.sched,
+slim.serve.earlyexit) runs its rerank requests in steps of their own, cut at the exit layer; its
+`loras` swaps the rerank adapter for the early-exit one. `pairs` scores a file of (question,
+page) pairs through the served rerank path, for the parity check against the HF ranking.
+
 On the pod (runs/runpod/serve_bench.sh):
     python -m slim.serve.replay run CONFIG SETUP OUT [VARIANT]
+    python -m slim.serve.replay pairs CONFIG SETUP OUT DATA VARIANT [N]  # -> OUT/<tag>_pairs.jsonl
 Locally, after the pod run:
     uv run --extra track python -m slim.serve.replay wandb RUN_DIR
 """
@@ -40,6 +46,8 @@ import numpy as np
 import yaml
 
 from slim.serve import adapters as ad
+from slim.serve import earlyexit as ee
+from slim.serve import sched
 from slim.serve import trace as tr
 
 PROJECT = "makor-serving"
@@ -115,6 +123,17 @@ def splits(questions: list[dict], requests: list[dict], warmup: int, turns: dict
     out["e2e_short"] = lat(q["t1"] - q["t0"] for q in kq if turns[q["rid"]] <= 6)
     out["e2e_long"] = lat(q["t1"] - q["t0"] for q in kq if turns[q["rid"]] > 6)
     return out
+
+
+def exit_cfg(kw: dict) -> dict | None:
+    """An engine's early-exit setting ({lora, layer}; slim.serve.sched), if its kwargs have one."""
+    return ((kw.get("additional_config") or {}).get("makor_sched") or {}).get("exit")
+
+
+def exit_check(layer: int, depth: int, cos_cut_vs_full: float, max_cos: float) -> bool:
+    """The cut is on: below the model's depth an early-exit step must change the state; at full
+    depth (the control) it must reproduce the normal step."""
+    return cos_cut_vs_full < max_cos if layer < depth else cos_cut_vs_full >= max_cos
 
 
 def turn_seed(rid: str, i: int, seed: int) -> int:
@@ -283,6 +302,7 @@ class Engine:
             p = rename_adapter(src, dst, old, new)  # how == "vllm": as ad.vllm_adapter
             self.loras[job] = LoRARequest(f"{self.name}-{job}", i + 1, str(p))
         vc = self.llm.vllm_config
+        self.depth = vc.model_config.hf_text_config.num_hidden_layers
         info = {
             "model": sp["model"],
             "revision": sp["revision"],
@@ -319,21 +339,21 @@ class Engine:
             out = o
         return out
 
-    async def vector(self, ids: list[int], lora, prio: int = 0) -> np.ndarray:
-        """Search vector: last-token hidden state (generate) or the pooled embedding."""
+    async def vector(self, ids: list[int], lora, prio: int = 0, early: bool = False) -> np.ndarray:
+        """Search vector: last-token hidden state (generate) or the pooled embedding. `early`
+        (canary only): the state of an early-exit step without the exit LoRA; the upper layers
+        of its blocks are never written, so it gets a prefix cache of its own (`cache_salt`)."""
         from vllm.inputs import TokensPrompt
 
         if self.runner == "generate":
             from slim.serve import lasthidden as lh
 
+            prompt, params = TokensPrompt(prompt_token_ids=ids), lh.search_params()
+            if early:
+                prompt["cache_salt"] = sched.EXIT_FLAG
+                params.extra_args[sched.EXIT_FLAG] = True
             o = await self._last(
-                self.llm.generate(
-                    TokensPrompt(prompt_token_ids=ids),
-                    lh.search_params(),
-                    self.rid(),
-                    lora_request=lora,
-                    priority=prio,
-                )
+                self.llm.generate(prompt, params, self.rid(), lora_request=lora, priority=prio)
             )
             return lh.vector(o)
         from vllm import PoolingParams
@@ -349,8 +369,9 @@ class Engine:
         )
         return o.outputs.data.float().cpu().numpy()
 
-    async def score(self, ids: list[int], lora, prio: int = 0) -> float:
-        """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify)."""
+    async def score(self, ids: list[int], lora, prio: int = 0, logit: bool = False) -> float:
+        """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify).
+        `logit` (generate): logit(yes) - logit(no), the score the HF side ranks by."""
         from vllm.inputs import TokensPrompt
 
         if self.runner == "generate":
@@ -371,7 +392,7 @@ class Engine:
             )
             lp = o.outputs[0].logprobs[0]  # raw logprobs: yes or no may fall outside the top 2
             a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
-            return float(1 / (1 + np.exp(b - a)))
+            return float(a - b) if logit else float(1 / (1 + np.exp(b - a)))
         from vllm import PoolingParams
 
         o = await self._last(
@@ -433,12 +454,21 @@ class Setup:
         self.cfg, self.name = cfg, name
         sc = cfg["setups"][name]
         seed = cfg["seed"]
-        # a variant's `concurrency` sets which stream counts it replays and `rerank_k` how many of
-        # a search's candidates are reranked (the first k); neither is an engine arg
+        # a variant's `concurrency` sets which stream counts it replays, `rerank_k` how many of
+        # a search's candidates are reranked (the first k) and `loras` which adapter a job loads
+        # ({job: {path: ...}}); none of them is an engine arg
         g = cfg["grid"][variant] if variant else {}
-        over = {k: v for k, v in g.items() if k not in ("concurrency", "rerank_k")}
+        over = {k: v for k, v in g.items() if k not in ("concurrency", "rerank_k", "loras")}
+        swap = g.get("loras", {})
         self.rerank_k = g.get("rerank_k")
-        specs = {n: s | {"kw": s.get("kw", {}) | over} for n, s in sc["engines"].items()}
+        specs = {
+            n: s
+            | {
+                "kw": s.get("kw", {}) | over,
+                "loras": {j: swap.get(j, a) for j, a in s["loras"].items()},
+            }
+            for n, s in sc["engines"].items()
+        }
         self.engines = {n: Engine(n, s, workdir, seed) for n, s in specs.items()}
         self.route = {}
         for e in self.engines.values():
@@ -506,6 +536,17 @@ class Setup:
                 ids = self.fmts["rerank"].pair(eng.CANARY_TEXT, "canary", CANARY_PAGE)
             else:
                 ids = self.fmts[job].query(eng.CANARY_TEXT)
+            ex = exit_cfg(e.spec["kw"])
+            if ex and lr.lora_name == ex["lora"]:
+                # early-exit steps: the base at the exit vs at full depth (the cut is on), then
+                # the adapter against the base at the same exit (the adapter is on)
+                v0, v1 = await e.vector(ids, None, early=True), await e.vector(ids, lr)
+                c = ad.cosine(await e.vector(ids, None), v0)
+                res[job] = {"exit_layer": ex["layer"], "depth": e.depth, "cos_cut_vs_full": c}
+                if not exit_check(ex["layer"], e.depth, c, ad.CANARY_MAX_COS):
+                    raise RuntimeError(f"early-exit canary failed for {job}: {res[job]}")
+                res[job] |= ad.canary(v0, {job: v1})[job]
+                continue
             v0, v1 = await e.vector(ids, None), await e.vector(ids, lr)
             res[job] = ad.canary(v0, {job: v1})[job]  # raises unless the adapter moves it
         print("canary", json.dumps(res), flush=True)
@@ -573,9 +614,8 @@ class Setup:
             e.shutdown()
 
 
-async def run_setup(
-    cfg: dict, name: str, out: Path, trace: dict, variant: str | None = None
-) -> dict:
+def make_setup(cfg: dict, name: str, variant: str | None = None) -> Setup:
+    """The setup, with this process's patches on and the switches its engine cores read set."""
     vision = any(e.get("vision_fp32") for e in cfg["setups"][name]["engines"].values())
     if vision:  # set before any engine-core process starts (slim.serve.engine.start)
         from slim.serve import vision_fp32 as vf
@@ -585,8 +625,57 @@ async def run_setup(
     from slim.serve import lasthidden as lh
 
     lh.register()  # refuses any vLLM but the pinned one
-    peak = GpuPeak(cfg.get("vram_poll_s", 0.1))
     setup = Setup(cfg, name, Path("/tmp/makor_adapters") / name, variant)
+    if any(exit_cfg(e.spec["kw"]) for e in setup.engines.values()):
+        os.environ[ee.ENV] = "1"  # early-exit steps: slim.serve.earlyexit, in the engine core
+    return setup
+
+
+async def score_pairs(cfg: dict, name: str, data: Path, out: Path, variant: str | None,
+                      limit: int = 0) -> dict:  # fmt: skip
+    """Every (question, candidate page) pair of DATA/cands.jsonl (the first `limit` questions)
+    through the setup's served rerank path, as logit(yes) - logit(no): one line per question
+    {qid, scores: [[page, logit]]} best first, the format (and tie rule) of
+    `slim.eval.p3_heldout pairs`."""
+    from slim.eval.p3_heldout import top_pages
+
+    pages = json.loads((data / "pages.json").read_text(encoding="utf-8"))
+    rows = [json.loads(x) for x in (data / "cands.jsonl").open(encoding="utf-8")][: limit or None]
+    setup = make_setup(cfg, name, variant)
+    try:
+        info = await setup.start()
+        er, lr = setup.lora("rerank")
+        fmt, gate = setup.fmts["rerank"], asyncio.Semaphore(64)
+
+        async def one(q: str, p: str) -> float:
+            ids = fmt.pair(q, p, pages[p])
+            async with gate:
+                return await er.score(ids, lr, logit=True)
+
+        async def question(r: dict) -> dict:
+            s = await asyncio.gather(*[one(r["question"], p) for p in r["cands"]])
+            if not np.isfinite(s).all():
+                raise FloatingPointError(f"{r['qid']}: non-finite scores")
+            return {"qid": r["qid"], "scores": top_pages(r["cands"], s, len(s))}
+
+        t = time.perf_counter()
+        res = await asyncio.gather(*[question(r) for r in rows])
+        sec = time.perf_counter() - t
+    finally:
+        setup.shutdown()
+    with out.open("w", encoding="utf-8") as f:
+        for r in res:
+            f.write(json.dumps(r) + "\n")
+    n = sum(len(r["cands"]) for r in rows)
+    print(f"pairs: {n} in {sec:.0f} s, {n / sec:.1f} pairs/s", flush=True)
+    return {"engines": info, "pairs": n, "seconds": sec, "pairs_per_s": n / sec}
+
+
+async def run_setup(
+    cfg: dict, name: str, out: Path, trace: dict, variant: str | None = None
+) -> dict:
+    peak = GpuPeak(cfg.get("vram_poll_s", 0.1))
+    setup = make_setup(cfg, name, variant)
     tag = f"{name}-{variant}" if variant else name
     res = {"setup": name, "variant": variant, "config": cfg, "trace_meta": trace["meta"]}
     try:
@@ -661,6 +750,23 @@ def run(cfg_path: str, name: str, out: str, variant: str | None = None) -> None:
     print(f"{tag} done", flush=True)
 
 
+def pairs(cfg_path: str, name: str, out: str, data: str, variant: str | None = None,
+          limit: str = "0") -> None:  # fmt: skip
+    cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    tag = f"{name}-{variant}" if variant else name
+    import torch
+    import vllm
+
+    f = out / f"{tag}_pairs.jsonl"
+    res = asyncio.run(score_pairs(cfg, name, Path(data), f, variant, int(limit)))
+    res |= {"setup": name, "variant": variant, "data": data, "vllm": vllm.__version__,
+            "gpu": torch.cuda.get_device_name(), "commit": os.environ.get("GIT_SHA")}  # fmt: skip
+    (out / f"{tag}_pairs.json").write_text(json.dumps(res, indent=1, ensure_ascii=False))
+    print(f"{tag} pairs done", flush=True)
+
+
 # ---------------------------------------------------------------- W&B (local, after the pod)
 
 
@@ -673,7 +779,7 @@ def wandb_log(run_dir: str) -> None:
     d = Path(run_dir)
     job = json.loads((d / "job.json").read_text())
     for f in sorted([*d.glob("[A-Z].json"), *d.glob("[A-Z]-*.json")]):
-        if f.stem.endswith("_log"):
+        if f.stem.endswith(("_log", "_pairs", "_parity")):
             continue
         r = json.loads(f.read_text(encoding="utf-8"))
         cfg = r["config"]
@@ -735,6 +841,9 @@ def wandb_log(run_dir: str) -> None:
                 "canary": r["engines"].get("canary"),
             }
         )
+        par = d / f"{f.stem}_parity.json"  # slim.eval.exit_check parity: served vs HF ranking
+        if par.exists():
+            w.summary.update({"parity": json.loads(par.read_text(encoding="utf-8"))})
         print(name, w.url)
         w.finish()
 
@@ -742,6 +851,8 @@ def wandb_log(run_dir: str) -> None:
 if __name__ == "__main__":
     if sys.argv[1] == "run":
         run(*sys.argv[2:6])
+    elif sys.argv[1] == "pairs":
+        pairs(*sys.argv[2:8])
     elif sys.argv[1] == "wandb":
         wandb_log(sys.argv[2])
     else:

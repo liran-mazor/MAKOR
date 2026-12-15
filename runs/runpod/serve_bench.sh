@@ -6,7 +6,10 @@
 #   uv run --extra track python -m slim.serve.replay wandb data/processed/serving/RUN
 # Run: bash runs/runpod/serve_bench.sh CONFIG RUN   (env: GPUS, CLOUD (COMMUNITY), MAX_H (2),
 #   SETUPS ("C A"), VARIANTS ("": none; else names from the config's `grid`, each setup runs
-#   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant))
+#   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant),
+#   POD_NAME (makor-p3-serving), PAIRS (SETUP-VARIANT, e.g. C-exit16: after the replays that
+#   variant scores the pairs of PAIRS_DATA (data/processed/p3_eval/teacher_check) through its
+#   served rerank path, `slim.serve.replay pairs`; PAIRS_LIMIT questions, 0 = all))
 # Needs RUNPOD_API_KEY in .env (weights download anonymously).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,11 +19,19 @@ GPUS=${GPUS:-NVIDIA L40S}
 OUT=data/processed/serving/$RUN
 TRACE=$(uv run python -c "import yaml; print(yaml.safe_load(open('$CFG', encoding='utf-8'))['trace'])" | tr -d '\r')
 [ -s "$TRACE" ] || { echo "run: uv run --extra search python -m slim.serve.trace build"; exit 1; }
-# every adapter, job config and model@revision the config names
+SETUPS=${SETUPS:-C A}
+VARIANTS=${VARIANTS:-}
+PAIRS=${PAIRS:-} PAIRS_DATA=${PAIRS_DATA:-data/processed/p3_eval/teacher_check}
+PAIR_FILES=""
+[ -z "$PAIRS" ] || PAIR_FILES="$PAIRS_DATA/cands.jsonl $PAIRS_DATA/pages.json"
+for f in $PAIR_FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
+# every adapter (the setups', and the ones this run's variants swap in), job config and
+# model@revision the config names
 read -r ADAPTERS JOBCFGS MODELS < <(uv run python -c "
 import yaml; c = yaml.safe_load(open('$CFG', encoding='utf-8'))
 e = [x for s in c['setups'].values() for x in s['engines'].values()]
-a = sorted({l['path'] for x in e for l in x['loras'].values()})
+a = sorted({l['path'] for x in e for l in x['loras'].values()}
+           | {l['path'] for v in '$VARIANTS'.split() for l in c['grid'][v].get('loras', {}).values()})
 j = sorted({p for s in c['jobs'].values() for p in s.values()})
 m = sorted({x['model'] + '@' + x['revision'] for x in e})
 print(','.join(a), ','.join(j), ','.join(m))" | tr -d '\r')
@@ -28,7 +39,10 @@ SHA=$(git rev-parse HEAD)
 DIRTY=$(git diff --quiet HEAD -- src runs configs pyproject.toml && echo false || echo true)
 mkdir -p "$OUT"
 
-pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
+for a in ${ADAPTERS//,/ }; do
+  [ -s "$a/adapter_model.safetensors" ] || { echo "missing adapter $a"; exit 1; }
+done
+pod_up "${POD_NAME:-makor-p3-serving}" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
@@ -36,19 +50,19 @@ echo "shipping code, config, trace and adapters"
 # must not keep a paid pod idle
 "${SSH[@]}" "mkdir -p /app"
 ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
-ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE"
+ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $PAIR_FILES
 SHIPS=""
 for a in ${ADAPTERS//,/ }; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
   SHIPS="$SHIPS $!"; done
 for p in $SHIPS; do wait "$p"; done
 set +e
-# ssh joins arguments with spaces: lists travel comma-separated
-SETUPS=${SETUPS:-C A}
-VARIANTS=${VARIANTS:-}
+# ssh joins arguments with spaces and drops empty ones: lists travel comma-separated, the one
+# that may be empty goes last
 "${SSH[@]}" bash -s -- "$CFG" "$MODELS" "$SHA" "${SETUPS// /,}" "${SETUP_MIN:-45}" \
-  "${VARIANTS// /,}" <<'EOF'
+  "${PAIRS:--}" "$PAIRS_DATA" "${PAIRS_LIMIT:-0}" "${VARIANTS// /,}" <<'EOF'
 set -euo pipefail
-CFG=$1 MODELS=${2//,/ } SETUPS=${4//,/ } SETUP_MIN=$5 VARIANTS=${6//,/ }
+CFG=$1 MODELS=${2//,/ } SETUPS=${4//,/ } SETUP_MIN=$5 PAIRS=$6 PAIRS_DATA=$7 PAIRS_LIMIT=$8
+VARIANTS=${9:-} && VARIANTS=${VARIANTS//,/ }
 export GIT_SHA=$3
 cd /app && mkdir -p /out
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | tee /out/gpu.txt
@@ -83,6 +97,12 @@ for S in $SETUPS; do for V in ${VARIANTS:--}; do
   pkill -9 -f "EngineCore" 2>/dev/null || true; sleep 5
   nvidia-smi --query-gpu=memory.used --format=csv,noheader
 done; done
+if [ "$PAIRS" != - ]; then  # the dev pairs through one variant's served rerank path
+  timeout -s ABRT "${SETUP_MIN}m" python -m slim.serve.replay pairs "$CFG" "${PAIRS%%-*}" /out \
+    "$PAIRS_DATA" "${PAIRS#*-}" "$PAIRS_LIMIT" 2>&1 | tee "/out/${PAIRS}_pairs.log" |
+    { grep --line-buffered -E "engine |canary|pairs|Error|Traceback" || true; } || RC=1
+  pkill -9 -f "EngineCore" 2>/dev/null || true
+fi
 exit $RC
 EOF
 RC=$?

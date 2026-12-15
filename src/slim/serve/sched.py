@@ -22,10 +22,17 @@ not `agent` (the canary's no-LoRA requests count as searches). With `protect: em
 make room for query embeds only, and limit rerank prefills like agent prefills (round 2: the
 round-1 logs showed embeds waiting behind other streams' reranks, not behind agent prompts).
 
+Depth-aware steps (D89 early-exit rerank), `exit: {lora: NAME, layer: N}` in `makor_sched`: an
+engine step holds either only early-exit requests (the LoRA registered as NAME, e.g. `one-rerank`,
+or a request flagged `extra_args={EXIT_FLAG: True}`) or only the others, and the two kinds
+alternate while both have work. `slim.serve.earlyexit` then runs the early-exit steps through the
+first N layers only. Requests of the other kind are skipped in both loops (`_makor_skip`).
+
 Patch: vLLM's `Scheduler.schedule` source, with its two `long_prefill_token_threshold` caps (running
-loop, waiting loop) replaced by a call to `_makor_cap`; refuses any other vLLM version or a source
-where the two caps are not found. `scheduler_cls: slim.serve.sched.MakorAsyncScheduler` (with
-`async_scheduling: true`) or `slim.serve.sched.MakorScheduler`.
+loop, waiting loop) replaced by a call to `_makor_cap` and a `_makor_skip` check added where each
+loop takes its request; refuses any other vLLM version or a source where these are not found.
+`scheduler_cls: slim.serve.sched.MakorAsyncScheduler` (with `async_scheduling: true`) or
+`slim.serve.sched.MakorScheduler`.
 """
 
 import re
@@ -39,6 +46,13 @@ CAP = re.compile(
 )
 CALL = (
     "{i}num_new_tokens = self._makor_cap(request, num_new_tokens, long_prefill_token_threshold)\n"
+)
+EXIT_FLAG = "makor_exit"  # SamplingParams.extra_args key: an early-exit request without the LoRA
+RUN = re.compile(r"^(?P<i>[ \t]*)request = self\.running\[req_index\]\n", re.M)
+RUN_SKIP = "{i}if self._makor_skip(request):\n{i}    req_index += 1\n{i}    continue\n"
+WAIT = re.compile(r"^(?P<i>[ \t]*)request = request_queue\.peek_request\(\)\n", re.M)
+WAIT_SKIP = (
+    "{i}if self._makor_skip(request):\n{i}    skip_request(request_queue)\n{i}    continue\n"
 )
 
 
@@ -99,10 +113,36 @@ def pending(req) -> int:
     return max(0, req.num_tokens - 1 - req.num_computed_tokens)
 
 
+def is_exit(cfg: dict, lora_name: str | None, extra_args: dict | None) -> bool:
+    """Early-exit requests: the exit LoRA's, and any request carrying the flag."""
+    ex = cfg.get("exit")
+    return bool(ex) and (lora_name == ex["lora"] or bool((extra_args or {}).get(EXIT_FLAG)))
+
+
+def has_work(req) -> bool:
+    """False once a request's last token is scheduled: async scheduling keeps it in `running`
+    until its output arrives (vLLM's own test in the running loop)."""
+    return not (
+        req.num_output_placeholders > 0
+        and req.num_computed_tokens + 2 - req.num_output_placeholders
+        >= req.num_prompt_tokens + req.max_tokens
+    )
+
+
+def exit_step(prev: bool, n_exit: int, n_other: int) -> bool:
+    """Whether this step is an early-exit step, given the previous step's kind and how many
+    requests of each kind have work: the kinds alternate while both have work."""
+    return n_exit > 0 and (n_other == 0 or not prev)
+
+
 def patch_source(src: str) -> str:
     out, k = CAP.subn(lambda m: CALL.format(i=m["i"]), src)
     if k != 2:
         raise RuntimeError(f"expected 2 long-prefill caps in Scheduler.schedule, found {k}")
+    for what, pat, add in (("running", RUN, RUN_SKIP), ("waiting", WAIT, WAIT_SKIP)):
+        out, k = pat.subn(lambda m, add=add: m[0] + add.format(i=m["i"]), out)
+        if k != 1:
+            raise RuntimeError(f"expected 1 {what}-loop request in Scheduler.schedule, found {k}")
     return out
 
 
@@ -131,8 +171,12 @@ def _build(async_: bool):
     def name(req):
         return req.lora_request.lora_name if req.lora_request is not None else None
 
+    def early(cfg, req):
+        return is_exit(cfg, name(req), getattr(req.sampling_params, "extra_args", None))
+
     class Makor(parent):
         _schedule = ns["schedule"]
+        _makor_exit = None  # this step's kind under depth-aware steps: True early-exit, False full
 
         def schedule(self, *a, **kw):
             cfg = (self.vllm_config.additional_config or {}).get("makor_sched", {})
@@ -143,7 +187,16 @@ def _build(async_: bool):
             self._makor_cfg = cfg
             self._makor_left = allowance(cfg, self.max_num_scheduled_tokens, s, g)
             self._makor_waiting = set(id(r) for r in self.waiting)
+            if cfg.get("exit"):
+                kinds = [early(cfg, r) for r in reqs if has_work(r)]
+                n = sum(kinds)
+                self._makor_exit = exit_step(bool(self._makor_exit), n, len(kinds) - n)
             return self._schedule(*a, **kw)
+
+        def _makor_skip(self, request) -> bool:
+            """Depth-aware steps: a request of the other kind waits for a step of its own."""
+            kind = self._makor_exit
+            return kind is not None and early(self._makor_cfg, request) != kind
 
         def _makor_cap(self, request, n, threshold):
             p = self._makor_cfg.get("protect", "search")

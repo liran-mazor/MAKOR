@@ -5,6 +5,7 @@ answerable dev questions x MAKOR-Embed's top 20 (slim.eval.teacher_check inputs)
 
     bash runs/runpod/exit_check.sh configs/p3/exit-check.yaml     # GPU: each arm scores the pairs
     uv run --extra track python -m slim.eval.exit_check configs/p3/exit-check.yaml [--wandb]
+    uv run python -m slim.eval.exit_check configs/p3/exit-check.yaml --parity RUN_DIR C-exit16
 
 Every arm of the job file is scored by `slim.eval.p3_heldout pairs` with its own training config
 (an arm's `exit_layer` reads the score after that many layers). Metric: recall of the gold pages
@@ -12,6 +13,10 @@ in the top 1 / 5 / 10 (slim.eval.search_test.score), each arm minus the referenc
 bootstrap over questions. Gate (`verdict`): an exit passes if its r@5 and r@10 differences are
 both at least `bar`, as point estimates; it is called non-inferior only if both CI lower ends
 clear the bar too. The first passing arm of `serve` is the one served.
+
+`--parity`: the served exit (`slim.serve.replay pairs`, the same pairs through the vLLM engine's
+early-exit steps) against this job's HF ranking of the same arm. Rule (as D89's ranking-level
+parity): r@5 and r@10 of the served ranking within 1.0 point of the HF ranking's.
 """
 
 import json
@@ -103,5 +108,43 @@ def report(job_path: str, log_wandb: bool = False) -> dict:
     return res
 
 
+def parity(job_path: str, run_dir: str, tag: str, tol: float = 0.01) -> dict:
+    """RUN_DIR/<tag>_pairs.jsonl (served; tag = SETUP-ARM) against the job's <arm>.jsonl (HF)."""
+    import numpy as np
+
+    from slim.eval.search_test import PROC, score
+    from slim.eval.teacher_check import _dev
+
+    job = yaml.safe_load(Path(job_path).read_text(encoding="utf-8"))
+    arm = tag.split("-", 1)[1]
+    files = {"hf": PROC / "p3_eval" / job["name"] / f"{arm}.jsonl",
+             "served": Path(run_dir) / f"{tag}_pairs.jsonl"}  # fmt: skip
+    rows = {k: {r["qid"]: r["scores"] for r in map(json.loads, f.open(encoding="utf-8"))}
+            for k, f in files.items()}  # fmt: skip
+    qs, _ = _dev()
+    assert all(set(r) >= {q["id"] for q in qs} for r in rows.values()), "unscored questions"
+    sc = {k: score({q: [p for p, _ in v] for q, v in r.items()}, qs) for k, r in rows.items()}
+    a, b = ([dict(r[q["id"]])[p] for q in qs for p, _ in rows["hf"][q["id"]]]
+            for r in (rows["hf"], rows["served"]))  # fmt: skip
+    res = {"arm": arm, "pairs": len(a)} | {
+        f"{k}_r@{n}": sc[k][f"hit@{n}"] for k in ("hf", "served") for n in KS
+    }
+    res |= {f"d_r@{n}": round(sc["served"][f"hit@{n}"] - sc["hf"][f"hit@{n}"], 3) for n in KS}
+    top1 = [rows["hf"][q["id"]][0][0] == rows["served"][q["id"]][0][0] for q in qs]
+    res |= {
+        "within_tolerance": all(abs(res[f"d_r@{n}"]) <= tol for n in (5, 10)),
+        "tolerance": tol,
+        "top1_same": float(np.mean(top1)),
+        "score_pearson": float(np.corrcoef(a, b)[0, 1]),
+        "score_mean_abs_diff": float(np.mean(np.abs(np.subtract(a, b)))),
+    }
+    (Path(run_dir) / f"{tag}_parity.json").write_text(json.dumps(res, indent=1))
+    print(json.dumps(res))
+    return res
+
+
 if __name__ == "__main__":
-    report(sys.argv[1], "--wandb" in sys.argv)
+    if "--parity" in sys.argv:
+        parity(sys.argv[1], *sys.argv[sys.argv.index("--parity") + 1 :][:2])
+    else:
+        report(sys.argv[1], "--wandb" in sys.argv)
