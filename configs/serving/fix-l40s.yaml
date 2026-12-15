@@ -79,6 +79,16 @@ grid:
   kv12: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 12884901888}
   kv16: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 17179869184}
   k10: {max_num_batched_tokens: 4096, rerank_k: 10}
+
+  # round 5 (2026-12-15, after round 4 and the early-exit test, before these runs): 8-bit (FP8)
+  # memory and weights. KV pool in FP8 (twice the tokens in the same 4 GiB), weights in FP8
+  # (L40S FP8 matmuls; the rerank prefill is the search wait), both, and both with the ~4 GiB the
+  # FP8 weights free moved to KV (8 GiB, same VRAM as f4k)
+  kvfp8: {max_num_batched_tokens: 4096, kv_cache_dtype: fp8}
+  wfp8: {max_num_batched_tokens: 4096, quantization: fp8}
+  fp8: {max_num_batched_tokens: 4096, kv_cache_dtype: fp8, quantization: fp8}
+  fp8x: {max_num_batched_tokens: 4096, kv_cache_dtype: fp8, quantization: fp8,
+         kv_cache_memory_bytes: 8589934592}
 jobs:
   A:
     text: configs/p3/text-search-qwen3-embedding-4b.yaml
