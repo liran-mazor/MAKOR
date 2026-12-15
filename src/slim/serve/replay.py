@@ -302,7 +302,7 @@ class Engine:
             p = rename_adapter(src, dst, old, new)  # how == "vllm": as ad.vllm_adapter
             self.loras[job] = LoRARequest(f"{self.name}-{job}", i + 1, str(p))
         vc = self.llm.vllm_config
-        self.depth = vc.model_config.hf_text_config.num_hidden_layers
+        self.depth = getattr(vc.model_config.hf_text_config, "num_hidden_layers", None)
         info = {
             "model": sp["model"],
             "revision": sp["revision"],
