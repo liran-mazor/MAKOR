@@ -45,15 +45,20 @@ CALL = (
 # ---------------------------------------------------------------- pure helpers (CPU-tested)
 
 
+def job(lora_name: str | None) -> str | None:
+    """The job a LoRA serves: replay registers `<engine>-<job>` (e.g. `one-agent`)."""
+    return lora_name.rsplit("-", 1)[-1] if lora_name else lora_name
+
+
 def is_search(lora_name: str | None) -> bool:
-    return lora_name != "agent"
+    return job(lora_name) != "agent"
 
 
 def protected(lora_name: str | None, protect: str = "search") -> bool:
     """Requests the mode makes room for: every search request (`search`), or only query embeds
     (`embed`: text and image LoRAs; then reranks are limited like agent prefills)."""
     if protect == "embed":
-        return lora_name in ("text", "image")
+        return job(lora_name) in ("text", "image")
     return is_search(lora_name)
 
 

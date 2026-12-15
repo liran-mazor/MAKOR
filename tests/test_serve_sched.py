@@ -60,3 +60,9 @@ def test_limit_caps_every_step():
     assert s.allowance({"mode": "base", "limit": 1152}, 4096, 0, 900) == 1152
     assert s.allowance({"mode": "reserve", "reserve": 1216, "limit": 1152}, 4096, 50, 900) == 1152
     assert s.allowance({"mode": "first", "limit": 1152}, 4096, 50, 900) == 0
+
+
+def test_replay_lora_names():
+    # replay registers `<engine>-<job>`; rounds 1-3 compared bare job names and matched nothing
+    assert not s.is_search("one-agent") and s.is_search("one-rerank")
+    assert s.protected("one-text", "embed") and not s.protected("one-rerank", "embed")
