@@ -19,6 +19,11 @@ Qwen3-Reranker as a one-logit seq-cls model with its head trained (D52).
     python -m slim.train.text_lora CFG --data DIR --out DIR [--max-steps N]   # GPU job
 OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json;
 `save_every: N` in the config also keeps adapter_s<step>/ every N steps (a held-out curve).
+Early exit (one base only; D89 early-exit rerank): `exit_layer: N` cuts the language model to
+its first N layers before the LoRA is attached, so the final norm and LM head read layer N's
+output. `exit_layers: [N, M]` trains one LoRA for several exits: the model is cut at the
+largest, each exit's score is read through the same frozen norm and head, and the rerank loss is
+the mean over the exits. A trained exit is scored with `exit_layer` set to it.
 Streams to W&B (makor-search, group p3-train): config, commit (GIT_SHA), seed, loss per step.
 `Arm` holds each arm's input format and scoring; held-out scoring (slim.eval.p3_heldout) encodes
 through it too, so a trained adapter is scored exactly as it was trained.
@@ -107,6 +112,37 @@ def instruct_query(task: str, query: str) -> str:
     return f"Instruct: {task}\nQuery:{query}"
 
 
+def exit_at(model, n: int):
+    """Early exit: keep the language model's first n layers. Its forward runs the layer list and
+    then the final norm, so `last_hidden_state` becomes norm(layer n's output)."""
+    lm = model.model.language_model
+    if not 0 < n <= len(lm.layers):
+        raise ValueError(f"exit_layer {n} not in 1..{len(lm.layers)}")
+    lm.layers = lm.layers[:n]
+    return model
+
+
+def depth(cfg: dict) -> int | None:
+    """Layers the config's model keeps: its exit, or the largest of its exits (None: all)."""
+    return max(cfg.get("exit_layers") or [cfg.get("exit_layer") or 0]) or None
+
+
+def last_states(enc, x, exits: list[int] | None = None):
+    """Each text's last-token state after the final norm. With `exits` (layer counts), a list
+    with one such tensor per exit, norm(that layer's output), all from one forward."""
+    import torch
+
+    rows = torch.arange(len(x["input_ids"]), device=x["input_ids"].device)
+    last = x["attention_mask"].sum(1) - 1
+    if not exits:
+        return enc(**x).last_hidden_state[rows, last]
+    out, lm = enc(**x, output_hidden_states=True), enc.language_model
+    # hidden_states[n] is layer n's output before the norm, except the last entry: transformers
+    # ties it to last_hidden_state, which is already normed
+    return [out.last_hidden_state[rows, last] if n == len(lm.layers)
+            else lm.norm(out.hidden_states[n][rows, last]) for n in exits]  # fmt: skip
+
+
 def load_base(cfg: dict):
     """The arm's tokenizer (right padding) and model on the GPU, before any LoRA."""
     import torch
@@ -126,6 +162,8 @@ def load_base(cfg: dict):
         cfg["model"], revision=cfg["revision"], dtype=getattr(torch, cfg["dtype"]),
         attn_implementation=cfg["attn"]).to("cuda")  # fmt: skip
     model.config.use_cache = False
+    if depth(cfg):
+        exit_at(model, depth(cfg))
     return tok, model
 
 
@@ -170,17 +208,16 @@ class Arm:
         return self.tok(texts, padding=True, return_tensors="pt",
                         add_special_tokens=self.spec).to("cuda")  # fmt: skip
 
-    def last_hidden(self, texts: list[str]):
-        import torch
+    def last_hidden(self, texts: list[str], exits: list[int] | None = None):
+        return last_states(self.enc, self.toks(texts), exits)
 
-        x = self.toks(texts)
-        h = self.enc(**x).last_hidden_state
-        return h[torch.arange(len(h), device=h.device), x["attention_mask"].sum(1) - 1]
-
-    def yes_no(self, texts: list[str]):  # logit(yes) - logit(no) per text
+    def yes_no(self, texts: list[str], exits: list[int] | None = None):
+        """logit(yes) - logit(no) per text; with `exits`, one such tensor per exit layer."""
         if self.spec:  # the seq-cls head is that one logit
             return self.base(**self.toks(texts)).logits.float().view(-1)
-        return self.last_hidden(texts).float() @ (self.lm_w[self.yes] - self.lm_w[self.no]).float()
+        w = (self.lm_w[self.yes] - self.lm_w[self.no]).float()
+        h = self.last_hidden(texts, exits)
+        return [x.float() @ w for x in h] if exits else h.float() @ w
 
 
 # ---------------------------------------------------------------- training (GPU)
@@ -253,23 +290,33 @@ def run(cfg_path: str, data: str, out: str, max_steps: int | None = None) -> Non
                 n_items = len(plist)
                 loss.backward()
             else:  # rerank: one group (positive first) per forward, gradients accumulated
-                tot = 0.0
+                tot, exits = 0.0, cfg.get("exit_layers")
+                per_exit = [0.0] * len(exits or [])
                 for g in batch:
                     pids = [g["pos"], *sample_negs(g, cfg["negs"], cfg["neg_pool"], rng)]
-                    s = arm.yes_no([arm.pair(g["query"], pages[p]) for p in pids])
-                    lg = F.cross_entropy(s.view(1, -1), torch.zeros(1, dtype=torch.long,
-                                                                    device=s.device))  # fmt: skip
+                    s = arm.yes_no([arm.pair(g["query"], pages[p]) for p in pids], exits)
+                    ce = [F.cross_entropy(x.view(1, -1), torch.zeros(1, dtype=torch.long,
+                                                                     device=x.device))
+                          for x in (s if exits else [s])]  # fmt: skip
+                    lg = sum(ce) / len(ce)  # several exits: the mean of their losses
                     (lg / len(batch)).backward()
                     tot += float(lg) / len(batch)
+                    per_exit = [
+                        a + float(b) / len(batch) for a, b in zip(per_exit, ce, strict=False)
+                    ]
                 loss, n_items = torch.tensor(tot), sum(1 + cfg["negs"] for _ in batch)
         gn = float(torch.nn.utils.clip_grad_norm_(params, cfg["clip"]))
         opt.step()
         hist.append({"step": step, "loss": float(loss), "gn": gn, "lr": opt.param_groups[0]["lr"],
                      "s": round(time.time() - t, 2), "items": n_items})  # fmt: skip
+        if rerank and cfg.get("exit_layers"):
+            hist[-1]["loss_exit"] = dict(zip(map(str, cfg["exit_layers"]), per_exit, strict=True))
         print(json.dumps(hist[-1]), f"mem {torch.cuda.max_memory_allocated() / 2**30:.1f}G",
               flush=True)  # fmt: skip
         wb.log({"train/loss": hist[-1]["loss"], "train/grad_norm": gn,
-                "train/lr": hist[-1]["lr"], "train/sec": hist[-1]["s"]}, step=step)  # fmt: skip
+                "train/lr": hist[-1]["lr"], "train/sec": hist[-1]["s"]}
+               | {f"train/loss_exit{k}": v for k, v in hist[-1].get("loss_exit", {}).items()},
+               step=step)  # fmt: skip
         every = cfg.get("save_every")  # adapters along the run, for a held-out curve
         if every and (step + 1) % every == 0 and step + 1 < total and not max_steps:
             model.save_pretrained(out / f"adapter_s{step + 1}")

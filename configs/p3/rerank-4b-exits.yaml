@@ -1,0 +1,30 @@
+# Paper 3 (D89 rerank-cost test 3, exploratory): rerank-4b with early exits at layers 16 and 24
+# of 32, one shared LoRA. The same run as configs/p3/rerank-4b.yaml (data, steps, batches, seed,
+# LoRA) with the language model cut to its first 24 layers; the score at each exit is read from
+# that layer's output through the frozen final norm and LM head, and the loss is the mean of the
+# two exits' losses. The adapter holds layers 0-23. Pre-registered in D89 before the run.
+# Run: GPUS="NVIDIA H100 80GB HBM3" bash runs/runpod/p3_train.sh configs/p3/rerank-4b-exits.yaml
+name: rerank-4b-exits
+kind: rerank
+model: Qwen/Qwen3.5-4B
+revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06
+dtype: bfloat16
+attn: sdpa
+groups_file: rerank_train_negs.jsonl   # 3,398 groups
+pages_file: pages.json
+max_page_tokens: 1792     # D52: 2,048 per pair, 256 left for the prompt
+per_step: 4               # groups per optimizer step (D52: 4 groups per step)
+negs: 7
+neg_pool: 15
+epochs: 1
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.0
+clip: 1.0
+seed: 0
+exit_layers: [16, 24]     # layers the score is read after (the model has 32); loss = their mean
+lora:
+  r: 32                   # D52 used r 16 on Qwen3-Reranker-4B; 32 here so all four adapters share max_lora_rank
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'
