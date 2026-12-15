@@ -6,7 +6,8 @@
 #   uv run --extra track python -m slim.serve.replay wandb data/processed/serving/RUN
 # Run: bash runs/runpod/serve_bench.sh CONFIG RUN   (env: GPUS, CLOUD (COMMUNITY), MAX_H (2),
 #   SETUPS ("C A"), VARIANTS ("": none; else names from the config's `grid`, each setup runs
-#   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant))
+#   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant),
+#   POD_NAME (makor-p3-serving), EXTRA (more files to ship, e.g. a prefix check's dev pairs))
 # Needs RUNPOD_API_KEY in .env (weights download anonymously).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -16,19 +17,21 @@ GPUS=${GPUS:-NVIDIA L40S}
 OUT=data/processed/serving/$RUN
 TRACE=$(uv run python -c "import yaml; print(yaml.safe_load(open('$CFG', encoding='utf-8'))['trace'])" | tr -d '\r')
 [ -s "$TRACE" ] || { echo "run: uv run --extra search python -m slim.serve.trace build"; exit 1; }
-# every adapter, job config and model@revision the config names
+# every adapter, job config and model@revision the config names (a variant's page-first rerank
+# adapter and job config only for the variants this run asks for)
 read -r ADAPTERS JOBCFGS MODELS < <(uv run python -c "
 import yaml; c = yaml.safe_load(open('$CFG', encoding='utf-8'))
 e = [x for s in c['setups'].values() for x in s['engines'].values()]
-a = sorted({l['path'] for x in e for l in x['loras'].values()})
-j = sorted({p for s in c['jobs'].values() for p in s.values()})
+pf = [c['grid'][v]['page_first'] for v in '${VARIANTS:-}'.split() if 'page_first' in c['grid'][v]]
+a = sorted({l['path'] for x in e for l in x['loras'].values()} | {x['adapter'] for x in pf})
+j = sorted({p for s in c['jobs'].values() for p in s.values()} | {x['job'] for x in pf})
 m = sorted({x['model'] + '@' + x['revision'] for x in e})
 print(','.join(a), ','.join(j), ','.join(m))" | tr -d '\r')
 SHA=$(git rev-parse HEAD)
 DIRTY=$(git diff --quiet HEAD -- src runs configs pyproject.toml && echo false || echo true)
 mkdir -p "$OUT"
 
-pod_up makor-p3-serving "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
+pod_up "${POD_NAME:-makor-p3-serving}" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MAX_H:-2}"
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
@@ -36,7 +39,7 @@ echo "shipping code, config, trace and adapters"
 # must not keep a paid pod idle
 "${SSH[@]}" "mkdir -p /app"
 ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
-ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE"
+ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" ${EXTRA:-}
 SHIPS=""
 for a in ${ADAPTERS//,/ }; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
   SHIPS="$SHIPS $!"; done

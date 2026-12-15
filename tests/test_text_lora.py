@@ -1,6 +1,7 @@
 import random
 
 import numpy as np
+import pytest
 
 from slim.train import text_lora as tl
 
@@ -48,6 +49,44 @@ def test_rerank_prompt_ends_with_empty_think():
     t = tl.rerank_text("שאלה", "עמוד")
     assert t.startswith("<|im_start|>system") and t.endswith("</think>\n\n")
     assert "<Query>: שאלה\n<Document>: עמוד" in t
+
+
+def test_page_first_rerank_prompt_is_the_same_text_reordered():
+    q, p = "שאלה", "עמוד"
+    t, pre = tl.rerank_text(q, p, page_first=True), tl.rerank_prefix(p)
+    assert t.startswith("<|im_start|>system") and t.endswith("</think>\n\n")
+    assert "<Document>: עמוד\n<Query>: שאלה" in t
+    assert t.startswith(pre) and pre.endswith("<Query>:") and q not in pre
+    assert sorted(t) == sorted(tl.rerank_text(q, p))  # nothing added, nothing dropped
+
+
+@pytest.fixture(scope="module")
+def tok():
+    pytest.importorskip("transformers")
+    import yaml
+    from transformers import AutoTokenizer
+
+    c = yaml.safe_load(open("configs/p3/rerank-4b-pagefirst.yaml", encoding="utf-8"))
+    try:  # the tokenizer the run pins
+        return AutoTokenizer.from_pretrained(
+            c["model"], revision=c["revision"], local_files_only=True
+        )
+    except OSError:
+        pytest.skip("Qwen3.5-4B tokenizer not in the local HF cache")
+
+
+def test_page_first_prefix_tokens_do_not_depend_on_the_query(tok):
+    """What lets a server reuse a page's state: a pair's tokens start with its page prefix's,
+    whatever the query starts with and whatever the page ends with."""
+
+    def ids(text):
+        return tok(text, add_special_tokens=False)["input_ids"]
+
+    for page in ("עמוד", 'רווח נקי 52,895 אלפי ש"ח\n', "Total assets: 1,234", "טבלה |", ""):
+        pre = ids(tl.rerank_prefix(page))
+        for q in ("שאלה", "2026 רווח", "?מה", "Net income", "\nשורה", " רווח", "(א)", ":", ""):
+            pair = ids(tl.rerank_text(q, page, page_first=True))
+            assert pair[: len(pre)] == pre and len(pair) > len(pre), (page, q)
 
 
 def test_specialist_query_is_the_card_format():

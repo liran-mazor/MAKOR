@@ -1,0 +1,125 @@
+# Paper 3, D89 exploratory test "Serving: page-first rerank" (rules set 2026-12-15, before any
+# run). Setup C on one L40S, half T, 16 streams, the first 48 trajectories, each variant once:
+# the serving fix rounds' design (configs/serving/fix-l40s.yaml), same engine.
+# A rerank LoRA trained with the page before the query (configs/p3/rerank-4b-pagefirst.yaml) lets
+# vLLM serve a page's prefix from its prefix cache; the cache is the engine's GPU KV pool.
+# Before training (does the reuse work at all?), the page-first prompt on the current LoRA:
+#   POD_NAME=makor-p3-pagefirst-mech SETUPS=C SETUP_MIN=12 MAX_H=1.5 EXTRA="$DEV" \
+#     VARIANTS="mcheck mpair msmoke msmokehot mlag mram" \
+#     bash runs/runpod/serve_bench.sh configs/serving/pagefirst-l40s.yaml pagefirst-mech
+# After the dev quality gate passes, the trained page-first LoRA:
+#   POD_NAME=makor-p3-pagefirst-serving SETUPS=C SETUP_MIN=25 MAX_H=2.5 EXTRA="$DEV" \
+#     VARIANTS="pfcheck f4k kv29 u64 pf pfhot" \
+#     bash runs/runpod/serve_bench.sh configs/serving/pagefirst-l40s.yaml pagefirst-l40s
+# with DEV="data/processed/p3_eval/teacher_check/cands.jsonl data/processed/p3_eval/teacher_check/pages.json"
+# Then: uv run --extra track python -m slim.eval.pagefirst check|serve ... --wandb
+name: pagefirst-l40s
+smoke: false
+trace: data/processed/serving/trace_r3_dev.json.gz   # python -m slim.serve.trace build
+trace_sha256: bbfd6cb85a71864d8a366e6a1643f45d73785a5a2d33fd33e4c39b827c44cbfa
+half: T                   # tuning half; M is not touched
+seed: 0
+warmup_requests: 50
+concurrency: [16]
+trajectories: {16: 48, 4: 8}   # the first 48 of trace T's fixed order (8 at 4 streams: smokes)
+vram_poll_s: 0.1
+sampling: {temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 1.5}  # the source run's
+agent_lora_note: >-
+  agent = a copy of the text-search-4b adapter registered as its own LoRA; paper 1's agent LoRA
+  does not exist yet. Turns are teacher-forced to their logged length, so its weights do not
+  change the work done.
+
+# The prefix check (slim.eval.pagefirst.gpu_check) of a variant with `page_first.check` (true, or
+# a dict that overrides these keys): dev pairs, paper 2's 115 answerable dev questions x
+# MAKOR-Embed's top 20
+prefix_check: {data: data/processed/p3_eval/teacher_check, limit: 0, noise: 20, lag: 0, first: prefix}
+# (control, variant) pairs of the serving report (slim.eval.pagefirst serve): the chain, one
+# change per step, then both page-first variants against the frozen f4k
+compare: [[f4k, kv29], [kv29, u64], [u64, pf], [u64, pfhot], [f4k, pf], [f4k, pfhot]]
+
+# Every variant is D89's frozen f4k plus what it names, one change per step:
+# kv29 = a 29 GiB KV pool (the size the kvmax run fitted on an L40S; the page cache lives in the
+#   pool, so the control gets the same pool).
+# u64 = kv29 + prefix-cache hits may land every 64 tokens (vLLM's default for this model is its
+#   576-token block): what a page-first hit needs, here still with the query-first LoRA.
+# pf = u64 with the page-first LoRA and no warm-up: a pair finds what earlier pairs on its page
+#   left in the pool (as the trace goes).
+# pfhot = the all-pages-warm upper bound. The trace's 1,653 pages do not fit in the pool (about
+#   6 to 9 blocks of 18 MiB each), so every search reranks the same 20 pages (replay.hot_set: the
+#   trace's own pages at the quantiles of its candidates' lengths), read into the cache before
+#   the replay: every pair hits and no page is computed during the replay.
+# pfcheck = the prefix check on all dev pairs with the trained page-first LoRA, no replay.
+grid:
+  f4k: {max_num_batched_tokens: 4096}
+  kv29: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896}
+  u64: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64}
+  pf: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+       page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                    adapter: data/processed/p3/rerank-4b-pagefirst/adapter}}
+  pfhot: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+          page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                       adapter: data/processed/p3/rerank-4b-pagefirst/adapter, hot: 20}}
+  pfcheck: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+            concurrency: [],
+            page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                         adapter: data/processed/p3/rerank-4b-pagefirst/adapter, check: true}}
+
+  # Before training: the page-first prompt on the current (query-first) rerank LoRA. Its scores
+  # mean nothing; cache hits, token counts and time do not depend on the weights.
+  # mcheck = the prefix check on 30 dev questions (the go / no-go for training).
+  # mpair = the same, but a page enters the cache through its pair with another question
+  #   (what `pf` relies on). msmoke / msmokehot = `pf` / `pfhot` on 8 trajectories at 4 streams.
+  mcheck: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+           concurrency: [],
+           page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                        adapter: data/processed/p3/rerank-4b/adapter, check: {limit: 30, noise: 10}}}
+  mpair: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+          concurrency: [],
+          page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                       adapter: data/processed/p3/rerank-4b/adapter,
+                       check: {limit: 20, noise: 0, first: pair}}}
+  msmoke: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896, prefix_match_unit: 64,
+           concurrency: [4],
+           page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                        adapter: data/processed/p3/rerank-4b/adapter}}
+  msmokehot: {max_num_batched_tokens: 4096, kv_cache_memory_bytes: 31138512896,
+              prefix_match_unit: 64, concurrency: [4],
+              page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                           adapter: data/processed/p3/rerank-4b/adapter, hot: 20}}
+  # Not part of the test's verdict: does vLLM's host-RAM tier (kv_offloading_size, the native
+  # OffloadingConnector) bring a page prefix back after the GPU pool dropped it? f4k's 4 GiB pool,
+  # pages read one question (20 pages) before their pairs. mlag = the same without the host-RAM
+  # tier: its hits show what the 4 GiB pool alone still holds.
+  mlag: {max_num_batched_tokens: 4096, prefix_match_unit: 64, concurrency: [],
+         page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                      adapter: data/processed/p3/rerank-4b/adapter,
+                      check: {limit: 12, noise: 0, lag: 1}}}
+  mram: {max_num_batched_tokens: 4096, prefix_match_unit: 64, kv_offloading_size: 24,
+         kv_offloading_backend: native, concurrency: [],
+         page_first: {job: configs/p3/rerank-4b-pagefirst.yaml,
+                      adapter: data/processed/p3/rerank-4b/adapter,
+                      check: {limit: 12, noise: 0, lag: 1}}}
+jobs:
+  C:
+    text: configs/p3/text-search-4b.yaml
+    image: configs/p3/image-search-4b-long.yaml
+    rerank: configs/p3/rerank-4b.yaml
+
+# As configs/serving/fix-l40s.yaml's C (tests/test_serve_trace.py holds them equal).
+setups:
+  C:
+    engines:
+      one:
+        model: Qwen/Qwen3.5-4B
+        revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+        runner: generate
+        vision_fp32: true     # D89 build #2
+        loras:
+          agent: {path: data/processed/p3/text-search-4b/adapter}   # stand-in, see agent_lora_note
+          text: {path: data/processed/p3/text-search-4b/adapter}
+          image: {path: data/processed/vision_pilot/image-search-4b-long/adapter}
+          rerank: {path: data/processed/p3/rerank-4b/adapter}
+        kw: {dtype: bfloat16, max_model_len: 32768, max_num_seqs: 128, max_num_batched_tokens: 8192,
+             max_loras: 4, max_lora_rank: 32, gpu_memory_utilization: 0.9,
+             kv_cache_memory_bytes: 4294967296, limit_mm_per_prompt: {image: 1, video: 0},
+             mm_encoder_attn_backend: TORCH_SDPA}

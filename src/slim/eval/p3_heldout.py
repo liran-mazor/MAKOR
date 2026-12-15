@@ -119,7 +119,9 @@ def rerank(arm, pages: dict[str, str], qs: list[dict], cands: dict, job: dict) -
     scores = defaultdict(dict)
     for k in range(0, len(pairs), 2048):
         chunk = pairs[k : k + 2048]
-        texts = [rerank_text(q["question"], cut[p]) for q, p in chunk]  # = arm.pair
+        texts = [
+            rerank_text(q["question"], cut[p], arm.cfg.get("page_first", False)) for q, p in chunk
+        ]  # = arm.pair
         for idx in batches(_lengths(arm, texts), job["batch_tokens"]):
             s = arm.yes_no([texts[i] for i in idx]).tolist()
             for i, x in zip(idx, s, strict=True):
@@ -167,7 +169,9 @@ def pairs(cfg_path: str, data: str, out: str, adapter: str | None = None, shard:
             for _, p in pr:
                 if p not in cut:
                     cut[p] = arm.cut(pages[p], cfg["max_page_tokens"])
-            texts = [tl.rerank_text(r["question"], cut[p]) for r, p in pr]
+            texts = [
+                tl.rerank_text(r["question"], cut[p], cfg.get("page_first", False)) for r, p in pr
+            ]
             s = [None] * len(pr)
             for idx in batches(_lengths(arm, texts), 32768):
                 for j, x in zip(idx, arm.yes_no([texts[j] for j in idx]).tolist(), strict=True):

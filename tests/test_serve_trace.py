@@ -211,3 +211,146 @@ def test_replay_splits():
     assert s["search"]["busy"]["p50"] == 3.0 and s["search"]["free"]["p50"] == 0.5
     assert s["search"]["busy_share"] == 0.5
     assert s["e2e_short"]["p50"] == 10.0 and s["e2e_long"]["p50"] == 20.0
+
+
+def test_replay_cache_stats_and_hit_position():
+    from slim.serve import replay as rp
+
+    assert [rp.hit_at(w, 64) for w in (1, 64, 65, 128, 1434)] == [0, 0, 64, 64, 1408]
+    t = {"t0": 0.0, "t1": 1.0}
+    reqs = [
+        {"seq": 0, "job": "rerank", **t, "tokens": [100], "cached": [64], "prefix": [70]},
+        {"seq": 5, "job": "rerank", **t, "tokens": [200, 200, 50], "cached": [128, 64, 0],
+         "prefix": [160, 160, 40]},
+        {"seq": 6, "job": "rerank", **t},  # a classify engine tells nothing about its cache
+        {"seq": 6, "job": "search", **t, "rid": "r"},
+    ]  # fmt: skip
+    s = rp.cache_stats(reqs, warmup=5, unit=64)  # the first row is inside the warm-up window
+    assert s["pairs"] == 3 and s["pair_tokens"] == 450
+    assert s["cached_share"] == 192 / 450 and s["hit_share"] == 2 / 3
+    # 160-token prefixes hit at 128 (one of the two does); a 40-token prefix has nothing to hit
+    assert s["prefix_hit_share"] == 0.5
+    qf = [{"seq": 9, "job": "rerank", **t, "tokens": [300, 300], "cached": [0, 0]}]
+    s = rp.cache_stats(qf, warmup=5)  # query-first: no page prefix, no match unit needed
+    assert s["cached_share"] == 0 and s["hit_share"] == 0 and s["prefix_hit_share"] is None
+    assert rp.cache_stats([], 0)["cached_share"] is None
+
+
+def test_prepare_adds_page_prefixes_only_for_a_page_first_rerank():
+    from slim.serve import replay as rp
+
+    class Tok:  # one token per character
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [ord(c) for c in text]}
+
+        def decode(self, ids):
+            return "".join(map(chr, ids))
+
+    class Q:  # a query formatter stand-in
+        def query(self, q):
+            return [0]
+
+    def fmts(cfg, cls=rp.Formats):
+        return {"text": Q(), "image": Q(), "rerank": cls("rerank", "generate", cfg, Tok())}
+
+    trajs = [{"rid": "r", "steps": [{"k": "search", "query": "מה", "cands": ["a", "b"]}]}]
+    pages = {"a": "עמוד ארוך מאוד", "b": "קצר"}
+    (pf,) = rp.prepare(trajs, pages, fmts({"max_page_tokens": 8, "page_first": True}))
+    (qf,) = rp.prepare(trajs, pages, fmts({"max_page_tokens": 8}))
+    s = pf["steps"][0]
+    assert len(s["prefix"]) == len(s["pairs"]) == 2
+    for x, w in zip(s["pairs"], s["prefix"], strict=True):
+        assert x[: len(w)] == w and len(x) > len(w)
+    # the page is cut to its 8 tokens before the prompt is built, as in training
+    assert "".join(map(chr, s["prefix"][0])).endswith("<Document>: עמוד ארו\n<Query>:")
+    assert "prefix" not in qf["steps"][0]
+    assert sorted(qf["steps"][0]["pairs"][1]) == sorted(s["pairs"][1])  # the same text, reordered
+
+    class Bad(rp.Formats):  # a prefix the pair does not start with must stop the run
+        def prefix(self, pid, text):
+            return [1, 2, 3]
+
+    with pytest.raises(RuntimeError, match="page prefix"):
+        rp.prepare(trajs, pages, fmts({"max_page_tokens": 8, "page_first": True}, Bad))
+
+
+def test_hot_set_spans_the_candidates_lengths_and_every_search_reranks_it():
+    from slim.serve import replay as rp
+
+    class Tok:  # one token per character
+        def __call__(self, text, add_special_tokens=False):
+            return {"input_ids": [ord(c) for c in text]}
+
+        def decode(self, ids):
+            return "".join(map(chr, ids))
+
+    class Q:
+        def query(self, q):
+            return [0]
+
+    job = {"max_page_tokens": 500, "page_first": True}
+    fr = rp.Formats("rerank", "generate", job, Tok())
+    pages = {f"p{i}": "x" * (10 * i) for i in range(1, 41)}  # prefix lengths 10 apart
+    trajs = [
+        {"rid": f"r{k}", "steps": [{"k": "turn"}, {"k": "search", "query": "q", "cands": c}]}
+        for k, c in enumerate(([f"p{i}" for i in range(1, 21)], [f"p{i}" for i in range(21, 41)]))
+    ]
+    hot = rp.hot_set(trajs, pages, fr, 4)
+    assert hot == rp.hot_set(trajs, pages, fr, 4) and len(set(hot)) == 4
+    # 40 slots, one per page: the pages nearest the 12.5, 37.5, 62.5 and 87.5% quantiles of
+    # the slots' lengths (58.75, 156.25, 253.75, 351.25 characters of page text)
+    assert [len(pages[p]) for p in hot] == [60, 160, 250, 350]
+    flat = rp.Formats("rerank", "generate", job, Tok())  # a Formats caches each page's prefix
+    same = rp.hot_set(trajs, {p: "x" * 100 for p in pages}, flat, 3)
+    assert same == ["p1", "p2", "p3"]  # equal lengths: distinct pages, first seen first
+    steps = [{"k": "search", "query": "מה", "cands": ["p1", "p2"]}]
+    fm = {"text": Q(), "image": Q(), "rerank": fr}
+    (got,) = rp.prepare([{"rid": "r", "steps": steps}], pages, fm, hot)
+    assert got["steps"][0]["prefix"] == [fr.prefix(p, pages[p]) for p in hot]
+    assert got["steps"][0]["pairs"] == [fr.pair("מה", p, pages[p]) for p in hot]
+
+
+def test_page_first_config_swaps_only_the_rerank_lora(tmp_path):
+    import yaml
+
+    from slim.serve import replay as rp
+
+    cfg = yaml.safe_load(open("configs/serving/pagefirst-l40s.yaml", encoding="utf-8"))
+    fix = yaml.safe_load(open("configs/serving/fix-l40s.yaml", encoding="utf-8"))
+    # the serving fix rounds' frozen setup C, trace half, warm-up rule and f4k
+    assert cfg["setups"]["C"] == fix["setups"]["C"] and cfg["jobs"]["C"] == fix["jobs"]["C"]
+    for k in ("trace", "trace_sha256", "half", "seed", "warmup_requests", "sampling"):
+        assert cfg[k] == fix[k], k
+    assert cfg["grid"]["f4k"] == fix["grid"]["f4k"] and cfg["half"] == "T"
+    base = rp.Setup(cfg, "C", tmp_path, "f4k")
+    assert not base.hot and not base.check and base.unit is None
+    assert base.jobs == cfg["jobs"]["C"]
+    for v, g in cfg["grid"].items():
+        s = rp.Setup(cfg, "C", tmp_path, v)
+        kw, loras = s.engines["one"].spec["kw"], s.engines["one"].spec["loras"]
+        assert kw["max_num_batched_tokens"] == 4096 and "scheduling_policy" not in kw
+        assert not {"page_first", "concurrency", "rerank_k"} & set(kw)
+        pf = g.get("page_first")
+        if pf:
+            assert s.unit == kw["prefix_match_unit"] == 64  # 64 divides the 576-token block
+            assert loras["rerank"] == {"path": pf["adapter"]} and s.jobs["rerank"] == pf["job"]
+            assert yaml.safe_load(open(pf["job"], encoding="utf-8"))["page_first"] is True
+            assert s.hot == pf.get("hot") and s.check == pf.get("check", False)
+        else:
+            assert loras == base.engines["one"].spec["loras"] and s.jobs == base.jobs
+        rest = {j: a for j, a in loras.items() if j != "rerank"}
+        assert rest == {j: a for j, a in cfg["setups"]["C"]["engines"]["one"]["loras"].items()
+                        if j != "rerank"}  # fmt: skip
+        assert all(c in cfg["trajectories"] for c in g.get("concurrency", cfg["concurrency"]))
+    # a variant leaves the config itself alone
+    assert cfg["setups"]["C"]["engines"]["one"]["loras"]["rerank"]["path"].endswith(
+        "rerank-4b/adapter"
+    )
+    # the report compares replayed variants only; the upper bound holds one search's 20 pages
+    assert all(
+        cfg["grid"][v].get("concurrency", cfg["concurrency"]) for c in cfg["compare"] for v in c
+    )
+    assert rp.Setup(cfg, "C", tmp_path, "pfhot").hot == 20
+    bad = cfg | {"grid": {"x": {"page_first": {"job": "j", "adapter": "a"}}}}
+    with pytest.raises(ValueError, match="prefix_match_unit"):
+        rp.Setup(bad, "C", tmp_path, "x")
