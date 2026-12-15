@@ -112,6 +112,7 @@ $/1K tasks = 1000 × mean over tasks of Σ over turns
 | Paper 3 serving fix tests round 3 (D89): C, four scheduler variants on half T, L40S Secure $1.09/h ×0.80 h | $0.87 | measured 2026-12-14; W&B in D89 |
 | Paper 3 serving round 4 (D89): C, KV pool 8/12/16 GiB and 10 reranked pages on half T, L40S Secure $1.09/h ×0.93 h | $1.01 | measured 2026-12-15; W&B in D89 |
 | Paper 3 early-exit rerank (D89): two smokes, training exits 16+24 (H100), dev check (H100), serving smoke and f4k/tdm/exit16 (L40S) | $9.29 | measured 2026-12-15; W&B in D89 |
+| Paper 3 serving round 5, FP8 (D89): no FP8 variant started; one pod lost to a stalled upload, L40S Secure $1.09/h | $0.99 | measured 2026-12-16; W&B makor-serving 8a024a004c68 |
 | Paper 3 Sonnet text for the training chart pages (D89 program item 7): Claude Sonnet 5.5, Batch API ($1 / $5 per MTok), page + six 2× tiles | $4.95 Anthropic so far (dev check $0.54; 182 of 416 pages $4.41) | measured 2026-12-06; W&B `92f468122f55` |
 | Cohere rerank check (D50 note): 3 models x 45 questions, trial key | $0 | measured 2026-11-20; a reference only, not in the harness |
 | Ingestion vision (D47): Claude Sonnet 5.5 with zoom crops on 307 chart and image-only pages, once, cached | ~$12 at API prices; $0 marginal (run on a Claude subscription) | rough, from subagent token counts (~14K tokens a page); a one-off, not in $/1K |
