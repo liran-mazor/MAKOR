@@ -1,9 +1,10 @@
-# Paper 3 (D89 rerank-cost test 3, exploratory): rerank-4b scored at layer 16 of 32. The same run
-# as configs/p3/rerank-4b.yaml (data, steps, batches, seed, LoRA) with the language model cut to
-# its first 16 layers, so the frozen final norm and LM head read layer 16's output and the
-# adapter holds layers 0-15 only. Pre-registered in D89 before the run.
-# Run: GPUS="NVIDIA H100 80GB HBM3" bash runs/runpod/p3_train.sh configs/p3/rerank-4b-exit16.yaml
-name: rerank-4b-exit16
+# Paper 3 (D89 rerank-cost test 3, exploratory): rerank-4b with early exits at layers 16 and 24
+# of 32, one shared LoRA. The same run as configs/p3/rerank-4b.yaml (data, steps, batches, seed,
+# LoRA) with the language model cut to its first 24 layers; the score at each exit is read from
+# that layer's output through the frozen final norm and LM head, and the loss is the mean of the
+# two exits' losses. The adapter holds layers 0-23. Pre-registered in D89 before the run.
+# Run: GPUS="NVIDIA H100 80GB HBM3" bash runs/runpod/p3_train.sh configs/p3/rerank-4b-exits.yaml
+name: rerank-4b-exits
 kind: rerank
 model: Qwen/Qwen3.5-4B
 revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # main on 2026-12-06
@@ -21,7 +22,7 @@ warmup: 0.05
 weight_decay: 0.0
 clip: 1.0
 seed: 0
-exit_layer: 16            # layers the score is read after (the model has 32)
+exit_layers: [16, 24]     # layers the score is read after (the model has 32); loss = their mean
 lora:
   r: 32                   # D52 used r 16 on Qwen3-Reranker-4B; 32 here so all four adapters share max_lora_rank
   alpha: 32

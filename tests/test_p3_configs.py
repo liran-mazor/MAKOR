@@ -26,7 +26,7 @@ VARIANTS = [  # a run that varies one thing, its base run, the keys that may dif
     ("text-search-4b-b4000-1pass", "text-search-4b", {"set", "epochs"}),
     *[(f"image-search-{m}-distill", f"image-search-{m}-long", {"distill"})  # D89 item 8
       for m in ("4b", "qwen3-vl-embedding-2b", "qwen3-vl-embedding-8b")],
-    ("rerank-4b-exit16", "rerank-4b", {"exit_layer"}),  # D89 early-exit rerank
+    ("rerank-4b-exits", "rerank-4b", {"exit_layers"}),  # D89 early-exit rerank
 ]  # fmt: skip
 
 

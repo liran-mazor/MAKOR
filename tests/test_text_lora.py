@@ -83,7 +83,7 @@ def _lora(torch, model):
     """The exit run's LoRA targets on the tiny model, with non-zero weights (B starts at 0)."""
     peft = pytest.importorskip("peft")
     cfg = yaml.safe_load(
-        (Path(__file__).parents[1] / "configs/p3/rerank-4b-exit16.yaml").read_text("utf-8")
+        (Path(__file__).parents[1] / "configs/p3/rerank-4b-exits.yaml").read_text("utf-8")
     )
     pm = peft.get_peft_model(
         model, peft.LoraConfig(r=2, lora_alpha=2, target_modules=cfg["lora"]["target_regex"])
@@ -135,3 +135,46 @@ def test_full_depth_adapter_on_the_cut_model_is_its_own_layer_readout(tmp_path):
         got = cut.base_model.model.model(input_ids=ids).last_hidden_state
     assert torch.allclose(got, want, atol=1e-6)
     assert not torch.allclose(got, plain, atol=1e-3)  # the adapter is on
+
+
+def test_depth_is_the_exit_or_the_largest_exit():
+    assert tl.depth({}) is None and tl.depth({"exit_layer": 16}) == 16
+    assert tl.depth({"exit_layers": [16, 24]}) == 24
+
+
+def test_several_exits_from_one_forward_match_the_cut_models():
+    torch, m = _tiny()
+    ids = torch.randint(3, 64, (3, 9))
+    mask = torch.ones_like(ids)
+    mask[1, 6:] = 0  # right padding: the last token of row 1 is position 5
+    x = {"input_ids": ids, "attention_mask": mask}
+    tl.exit_at(m, 6)  # the model is cut at the largest exit
+    with torch.no_grad():
+        a, b = tl.last_states(m.model, x, [4, 6])
+        assert torch.allclose(b, tl.last_states(m.model, x), atol=1e-6)
+        cut = tl.exit_at(_tiny()[1], 4)  # the same weights (seed), cut at the lower exit
+        assert torch.allclose(a, tl.last_states(cut.model, x), atol=1e-6)
+        assert torch.allclose(a[1], cut.model(**x).last_hidden_state[1, 5], atol=1e-6)
+    assert not torch.allclose(a, b, atol=1e-3)
+
+
+def test_an_exit_trains_only_the_layers_below_it():
+    """The training path: PEFT, gradient checkpointing, train mode, one forward for both exits."""
+    torch, m = _tiny()
+    pm = _lora(torch, tl.exit_at(m, 6))
+    pm.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    pm.enable_input_require_grads()
+    pm.train()
+    ids = torch.randint(3, 64, (2, 9))
+    x = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+    lora = {n: p for n, p in pm.named_parameters() if "lora_" in n}
+
+    def layers_with_grad(loss):
+        pm.zero_grad()
+        loss.backward(retain_graph=True)
+        hit = [n for n, p in lora.items() if p.grad is not None and p.grad.abs().sum() > 0]
+        return {int(re.search(r"layers\.(\d+)\.", n).group(1)) for n in hit}
+
+    a, b = tl.last_states(pm.base_model.model.model, x, [4, 6])
+    assert layers_with_grad(a.sum()) == {0, 1, 2, 3}
+    assert layers_with_grad(b.sum()) == {0, 1, 2, 3, 4, 5}
