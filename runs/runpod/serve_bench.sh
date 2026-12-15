@@ -35,15 +35,13 @@ pod_up "${POD_NAME:-makor-p3-serving}" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MA
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
-# ~1.5 GB, one ssh stream per adapter (one stream has crawled at <1 MB/s); a stalled upload
-# must not keep a paid pod idle
+# code and configs in one tar stream; the trace and the adapters (~1.5 GB) over many (pod.sh
+# psend): one stream per adapter has crawled, and a stalled upload keeps a paid pod idle
 "${SSH[@]}" "mkdir -p /app"
-ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
-ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" ${EXTRA:-}
-SHIPS=""
-for a in ${ADAPTERS//,/ }; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
-  SHIPS="$SHIPS $!"; done
-for p in $SHIPS; do wait "$p"; done
+ship() { tar cf - "$@" | timeout 600 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } \
+  $(printf '%s/adapter_config.json ' ${ADAPTERS//,/ })
+psend "$TRACE" ${EXTRA:-} $(printf '%s/adapter_model.safetensors ' ${ADAPTERS//,/ })
 set +e
 # ssh joins arguments with spaces: lists travel comma-separated
 SETUPS=${SETUPS:-C A}

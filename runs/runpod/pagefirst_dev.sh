@@ -7,8 +7,9 @@
 # Scores come back to data/processed/p3_eval/pagefirst/<arm>/; then locally:
 #   uv run --extra track python -m slim.eval.pagefirst dev --wandb
 # Run: bash runs/runpod/pagefirst_dev.sh
-#   env: GPUS (NVIDIA L40S), CLOUD (COMMUNITY), MAX_H (1), SMOKE=1 (3 questions per arm, out
-#        smoke_scores.jsonl). A full run needs its code committed: a run is config + commit.
+#   env: GPUS (NVIDIA L40S), CLOUD (COMMUNITY), MAX_H (1), DATA_CENTER and STREAMS (pod.sh),
+#        SMOKE=1 (3 questions per arm, out smoke_scores.jsonl). A full run needs its code
+#        committed: a run is config + commit.
 # Needs RUNPOD_API_KEY in .env, and the inputs from `python -m slim.eval.teacher_check inputs`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -48,15 +49,12 @@ RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"p
   json "d['pod']['costPerHr']" | tr -d '\r')
 END=$(python -c "print(int($T0 + ${MAX_H:-1} * 3600))")
 echo "shipping code, configs, dev pairs and adapters ($ARMS)"
-# one ssh stream per adapter, each with a time limit (as serve_bench.sh: one stream has crawled)
+# small files in one tar stream; the pages and the adapters (745 MB) over many (pod.sh psend)
 "${SSH[@]}" "mkdir -p /app"
-ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship() { tar cf - "$@" | timeout 600 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
 ship src/slim/__init__.py src/slim/train src/slim/eval/__init__.py src/slim/eval/p3_heldout.py \
-  $CFGS "$IN/cands.jsonl" "$IN/pages.json"
-SHIPS=""
-for a in $ADAPTERS; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
-  SHIPS="$SHIPS $!"; done
-for p in $SHIPS; do wait "$p"; done
+  $CFGS "$IN/cands.jsonl" $(printf '%s/adapter_config.json ' $ADAPTERS)
+psend "$IN/pages.json" $(printf '%s/adapter_model.safetensors ' $ADAPTERS)
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
 # ssh joins arguments with spaces: lists travel comma-separated
 "${SSH[@]}" bash -s -- "$IN" "$LIMIT" "$SHA" "$MODELS" "${ARMS// /,}" "${CFGS// /,}" \
