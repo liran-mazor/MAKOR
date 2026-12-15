@@ -1,6 +1,8 @@
 # Shared RunPod helpers, sourced by the runs/runpod/*.sh jobs (rerank_seeds.sh and
 # score_grid.sh still carry their own copy). Needs RUNPOD_API_KEY in .env.
 #   pod_up NAME GPUS CLOUD GPU_COUNT DISK_GB MAX_H  -> sets POD, SSH (array); terminates on exit
+#   env DATA_CENTER (optional) pins the data center, e.g. EUR-IS-2: without it RunPod may place
+#   the pod where this machine reaches it badly (OC-AU-1: 700 ms, 25% loss, uploads stall)
 export RUNPOD_API_KEY=$(grep -E '^RUNPOD_API_KEY=' .env | cut -d= -f2- | tr -d '"\r')
 IMAGE=${IMAGE:-runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04}
 gql() {  # gql QUERY [VARIABLES_JSON] -> data as JSON; errors fail loudly
@@ -35,6 +37,7 @@ pod_up() {
     'cloudType': '$cloud', 'containerDiskInGb': $disk, 'volumeInGb': 0, 'ports': '22/tcp',
     'startSsh': True, 'supportPublicIp': True, 'terminateAfter': '$deadline',
     'minCudaVersion': '${MIN_CUDA:-12.8}',
+    **({'dataCenterId': '${DATA_CENTER:-}'} if '${DATA_CENTER:-}' else {}),
     'env': [{'key': 'PUBLIC_KEY', 'value': open(sys.argv[1]).read().strip()}]}}))" "$TMP/key.pub")
   out=$(gql 'mutation($i: PodFindAndDeployOnDemandInput) {
     podFindAndDeployOnDemand(input: $i) { id costPerHr machine { gpuDisplayName } } }' "$vars")
