@@ -123,7 +123,7 @@ Side tests beside each paper's main claim. Every one is reported in the paper, n
 | Serving: card price | $ per 1K questions with C on a 24 GB RTX 4090 vs A on a 48 GB A40 (community price, 16 streams, trace M, once) | D89 | after the measurement, before this run | $0.90 vs $1.41 per 1K community (36% cheaper); $2.35 vs $2.37 secure. Rerun twice more (Liran, 2026-12-12, after seeing this run): 3-run median $0.93 vs $1.40 community (34% cheaper), $2.43 vs $2.35 secure; break-even at a 1.46× card price ratio |
 | Serving: KV pool | Does C's search and answer rate improve with an 8, 12 or 16 GiB KV pool instead of 4 (half T, 16 streams, once)? | D89 | after the fix rounds, before this run | pending |
 | Serving: 10 reranked pages | How much faster is C when only the first 10 of 20 candidates are reranked, and what does it cost in retrieval on dev? | D89 | after the fix rounds, before this run | pending |
-| Serving: early-exit rerank | Can a rerank LoRA scored at a middle layer keep dev retrieval and cut the search call? | D89 | before training | pending |
+| Serving: early-exit rerank | Can a rerank LoRA scored at layer 16 or 24 of 32 (24 added 2026-12-15, before training) keep dev retrieval and cut the search call? | D89 | before training | pending |
 | Serving: page-first rerank | Can a page-first rerank LoRA keep dev retrieval while page prefixes are reused from cache? | D89 | before training | pending |
 | Data curve | How many questions are enough (text search ~560 / 1,100 / 2,000 / 4,000 of the 27B's; page image 2,234 / 4,000 / 8,000), and are fresh questions better than repeats? | D92, D89 | before training | pending |
 
