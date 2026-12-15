@@ -423,7 +423,8 @@ class Engine:
     ) -> float:
         """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify). On the
         generate runner `info` gets `cached` (prompt tokens served from the prefix cache), `logit`
-        (yes - no) and `both`; `cold` computes the whole prompt, reading nothing from the cache."""
+        (yes - no) and `both` (the engine returned both); `cold` computes the whole prompt, reading
+        nothing from the cache."""
         from vllm.inputs import TokensPrompt
 
         if self.runner == "generate":
@@ -435,6 +436,8 @@ class Engine:
                 temperature=0,
                 allowed_token_ids=[yes, no],
                 logprobs=2,
+                # the two by id: top-2 logprobs are taken before allowed_token_ids, over the vocab
+                logprob_token_ids=[yes, no],
                 skip_reading_prefix_cache=cold or None,
             )
             o = await self._last(
@@ -446,7 +449,7 @@ class Engine:
                     priority=prio,
                 )
             )
-            lp = o.outputs[0].logprobs[0]  # raw logprobs: yes or no may fall outside the top 2
+            lp = o.outputs[0].logprobs[0]
             a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
             if info is not None:  # `both`: neither logprob is the -1e4 stand-in
                 info |= {"cached": o.num_cached_tokens or 0, "logit": float(a - b),

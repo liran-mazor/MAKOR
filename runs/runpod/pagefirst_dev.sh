@@ -48,9 +48,15 @@ RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"p
   json "d['pod']['costPerHr']" | tr -d '\r')
 END=$(python -c "print(int($T0 + ${MAX_H:-1} * 3600))")
 echo "shipping code, configs, dev pairs and adapters ($ARMS)"
-tar czf - src/slim/__init__.py src/slim/train src/slim/eval/__init__.py \
-  src/slim/eval/p3_heldout.py $CFGS $FILES |
-  "${SSH[@]}" "mkdir -p /app && tar xzf - --no-same-owner -C /app"
+# one ssh stream per adapter, each with a time limit (as serve_bench.sh: one stream has crawled)
+"${SSH[@]}" "mkdir -p /app"
+ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship src/slim/__init__.py src/slim/train src/slim/eval/__init__.py src/slim/eval/p3_heldout.py \
+  $CFGS "$IN/cands.jsonl" "$IN/pages.json"
+SHIPS=""
+for a in $ADAPTERS; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
+  SHIPS="$SHIPS $!"; done
+for p in $SHIPS; do wait "$p"; done
 set +e  # from here: keep the exit code, bring back what the pod holds, then fail loudly
 # ssh joins arguments with spaces: lists travel comma-separated
 "${SSH[@]}" bash -s -- "$IN" "$LIMIT" "$SHA" "$MODELS" "${ARMS// /,}" "${CFGS// /,}" \
