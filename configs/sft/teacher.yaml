@@ -2,7 +2,8 @@
 # practice pool, correct episodes kept, kept turns re-scored in the student's template with top-k
 # teacher logprobs. Code: src/slim/train/sft_teacher.py. Plan: docs/notes/sft_teacher_run.md.
 # Run: bash runs/runpod/sft_teacher.sh configs/sft/teacher.yaml
-name: sft-teacher-v2   # v1 (2026-12-12): the teacher's vLLM died mid-run, 7,907 episodes lost
+name: sft-teacher-v3   # v1 (2026-12-12): the teacher's vLLM died mid-run; v2 (2026-12-15): 66 of the
+                       # first 250 episodes failed on CUBLAS_STATUS_ALLOC_FAILED (GPU full), stopped
 teacher: Qwen/Qwen3.6-27B
 teacher_revision: 1cda14dd71a3f47115850eb790f416f165da1cb5   # main on 2026-12-09
 student: Qwen/Qwen3.5-4B
@@ -20,7 +21,8 @@ generate:
   search: r3            # paper 1's frozen search (D67 embedder, D70 reranker, top 20); 2026-12-10
   reranker_adapter: 06b-s0   # D70's 0.6B, data/processed/rerank_adapter/<this>/adapter
   rr_mem: 0.08          # reranker's share of the H100 (~6.4 GB); the query embedder takes ~2.5 GB more
-  gpu_mem: 0.84         # teacher's share of the H100 (~67 GB: 56 GB weights, the rest KV)
+  gpu_mem: 0.78         # teacher's share (H100 NVL: ~73 GB, 56 GB weights, the rest KV); 0.84 left too
+                        # little for the in-process query embedder's CUDA handles (v2)
   shard: 250            # episodes per pushed shard (a dead pod loses at most one open shard)
   gate_after: 250       # budget gate: after this many episodes, project the whole run...
   max_hours: 20         # ...and stop (shards kept) if it would take longer than this
