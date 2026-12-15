@@ -1,0 +1,25 @@
+# D89 early-exit rerank, dev check (exploratory, pre-registered before its runs): the rerank LoRA
+# trained with exits at layers 16 and 24 (configs/p3/rerank-4b-exits.yaml), read at each exit,
+# against the full-depth rerank LoRA, on paper 2's 115 answerable dev questions x MAKOR-Embed's
+# top 20 (2,300 pairs, 190 gold pages; the teacher check's inputs).
+# Run: bash runs/runpod/exit_check.sh configs/p3/exit-check.yaml
+#   then: uv run --extra track python -m slim.eval.exit_check configs/p3/exit-check.yaml --wandb
+name: exit-check
+data: data/processed/p3_eval/teacher_check   # cands.jsonl, pages.json (slim.eval.teacher_check inputs)
+reference: full
+bar: -0.02                # an exit passes if r@5 and r@10 minus the reference are both >= this
+serve: [exit16, exit24]   # the first of these that passes is served; none passes: stop
+arms:                     # each scores the pairs with its own training config; exit_layer = read there
+  - {name: full, config: configs/p3/rerank-4b.yaml, adapter: data/processed/p3/rerank-4b/adapter}
+  - {name: exit16, config: configs/p3/rerank-4b-exits.yaml,
+     adapter: data/processed/p3/rerank-4b-exits/adapter, exit_layer: 16}
+  - {name: exit24, config: configs/p3/rerank-4b-exits.yaml,
+     adapter: data/processed/p3/rerank-4b-exits/adapter, exit_layer: 24}
+  # controls, descriptive only: the full-depth adapter read at each exit without retraining, and
+  # the reference recipe's seed 1 (the seed-to-seed spread)
+  - {name: full-at16, config: configs/p3/rerank-4b.yaml,
+     adapter: data/processed/p3/rerank-4b/adapter, exit_layer: 16}
+  - {name: full-at24, config: configs/p3/rerank-4b.yaml,
+     adapter: data/processed/p3/rerank-4b/adapter, exit_layer: 24}
+  - {name: full-s1, config: configs/p3/rerank-4b-s1.yaml,
+     adapter: data/processed/p3/rerank-4b-s1/adapter}

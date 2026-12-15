@@ -19,6 +19,7 @@ training run.
     uv run python -m slim.eval.p3_heldout inputs haiku|27b           # -> p3_eval/inputs_<form>/
     python -m slim.eval.p3_heldout rank JOB.yaml --data DIR --out DIR [--smoke]   # GPU job
     python -m slim.eval.p3_heldout pairs CFG --data DIR --out FILE [--adapter DIR]  # GPU, mining
+        [--exit-layer N]   # the score after the first N layers (slim.eval.exit_check)
     uv run python -m slim.eval.p3_heldout report JOB.yaml
     uv run --extra track python -m slim.eval.p3_heldout wandb JOB.yaml
 
@@ -136,17 +137,21 @@ def rerank(arm, pages: dict[str, str], qs: list[dict], cands: dict, job: dict) -
 
 
 def pairs(cfg_path: str, data: str, out: str, adapter: str | None = None, shard: str = "0/1",
-          limit: int = 0) -> None:  # fmt: skip
+          limit: int = 0, exit_layer: int = 0) -> None:  # fmt: skip
     """Near-miss mining (slim.data.p3_sets): every (question, candidate page) pair of
     DATA/cands.jsonl through the arm of CFG, as the raw logit(yes) - logit(no). One line per
     question {qid, scores: [[page, logit]]}, best first, written every 64 questions; a rerun
-    skips the questions already in OUT. `shard` i/n takes every n-th question from the i-th."""
+    skips the questions already in OUT. `shard` i/n takes every n-th question from the i-th.
+    `exit_layer` N reads the score after the model's first N layers (D89 early-exit rerank: one
+    exit of an adapter trained with `exit_layers`, or a full-depth adapter cut there)."""
     import torch
     from peft import PeftModel
 
     from slim.train import text_lora as tl
 
     cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
+    if exit_layer:
+        cfg = {k: v for k, v in cfg.items() if k != "exit_layers"} | {"exit_layer": exit_layer}
     pages = json.loads((Path(data) / "pages.json").read_text(encoding="utf-8"))
     rows = [json.loads(x) for x in (Path(data) / "cands.jsonl").open(encoding="utf-8")]
     i, n = map(int, shard.split("/"))
@@ -597,7 +602,8 @@ if __name__ == "__main__":
         ap.add_argument("--adapter")
         ap.add_argument("--shard", default="0/1")
         ap.add_argument("--limit", type=int, default=0)
+        ap.add_argument("--exit-layer", type=int, default=0)
         a = ap.parse_args()
-        pairs(a.cfg, a.data, a.out, a.adapter, a.shard, a.limit)
+        pairs(a.cfg, a.data, a.out, a.adapter, a.shard, a.limit, a.exit_layer)
     else:
         {"inputs": inputs, "report": report, "wandb": wandb}[sys.argv[1]](*sys.argv[2:])
