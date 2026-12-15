@@ -136,6 +136,17 @@ def exit_check(layer: int, depth: int, cos_cut_vs_full: float, max_cos: float) -
     return cos_cut_vs_full < max_cos if layer < depth else cos_cut_vs_full >= max_cos
 
 
+def pair_score(lp: dict, yes: int, no: int, logit: bool = False) -> float:
+    """Rerank score from the scored position's logprobs {token id: Logprob}: P(yes) over
+    [yes, no], a token that was not returned counting as -1e4 (the timed path asks for the raw
+    top 2, which may hold neither). `logit`: logprob(yes) - logprob(no), which is
+    logit(yes) - logit(no); both must be there, a missing one raises."""
+    if logit:
+        return float(lp[yes].logprob - lp[no].logprob)
+    a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
+    return float(1 / (1 + np.exp(b - a)))
+
+
 def turn_seed(rid: str, i: int, seed: int) -> int:
     return int(hashlib.sha256(f"{seed}|{rid}|{i}".encode()).hexdigest()[:8], 16)
 
@@ -371,15 +382,18 @@ class Engine:
 
     async def score(self, ids: list[int], lora, prio: int = 0, logit: bool = False) -> float:
         """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify).
-        `logit` (generate): logit(yes) - logit(no), the score the HF side ranks by."""
+        `logit` (generate): logit(yes) - logit(no), the score the HF side ranks by. It asks for
+        these two tokens' logprobs by id (`logprob_token_ids`): the raw top 2 often lack one,
+        most of all at an early exit. The timed path keeps the request of rounds 1-4."""
         from vllm.inputs import TokensPrompt
 
         if self.runner == "generate":
             from vllm import SamplingParams
 
             yes, no = self.yes_no
+            ask = {"logprob_token_ids": [yes, no]} if logit else {}
             sp = SamplingParams(
-                max_tokens=1, temperature=0, allowed_token_ids=[yes, no], logprobs=2
+                max_tokens=1, temperature=0, allowed_token_ids=[yes, no], logprobs=2, **ask
             )
             o = await self._last(
                 self.llm.generate(
@@ -390,9 +404,7 @@ class Engine:
                     priority=prio,
                 )
             )
-            lp = o.outputs[0].logprobs[0]  # raw logprobs: yes or no may fall outside the top 2
-            a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
-            return float(a - b) if logit else float(1 / (1 + np.exp(b - a)))
+            return pair_score(o.outputs[0].logprobs[0], yes, no, logit)  # raw logprobs
         from vllm import PoolingParams
 
         o = await self._last(

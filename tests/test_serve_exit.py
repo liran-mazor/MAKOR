@@ -1,6 +1,7 @@
 """CPU tests for the served early-exit rerank (D89 rerank-cost test 3): slim.serve.earlyexit, the
 replay's variant handling and the serving configs."""
 
+import math
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -103,6 +104,18 @@ def test_the_cut_is_undone_when_the_step_fails_and_skipped_without_the_setting()
     r, lm = _runner()  # vLLM's warm-up and profiling runs are never cut
     ee.wrap(lambda self, *a, **kw: seen.append(lm.end_layer))(r, _step(), None, True)
     assert seen == [32, 32]
+
+
+def test_pair_score_needs_both_tokens_for_the_logit():
+    lp = {7: NS(logprob=-0.5), 9: NS(logprob=-3.0), 4: NS(logprob=-2.0)}
+    assert rp.pair_score(lp, 7, 9, logit=True) == 2.5
+    assert rp.pair_score(lp, 7, 9) == pytest.approx(1 / (1 + math.exp(-2.5)))
+    # the timed path: a token outside the returned ones counts as very unlikely
+    assert rp.pair_score({7: lp[7]}, 7, 9) == 1.0
+    with pytest.warns(RuntimeWarning, match="overflow"):
+        assert rp.pair_score({9: lp[9]}, 7, 9) == 0.0
+    with pytest.raises(KeyError):  # the pairs path never ranks by a filled-in value
+        rp.pair_score({7: lp[7], 4: lp[4]}, 7, 9, logit=True)
 
 
 def test_exit_canary_rule():
