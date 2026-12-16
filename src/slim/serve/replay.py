@@ -25,6 +25,16 @@ slim.serve.earlyexit) runs its rerank requests in steps of their own, cut at the
 `loras` swaps the rerank adapter for the early-exit one. `pairs` scores a file of (question,
 page) pairs through the served rerank path, for the parity check against the HF ranking.
 
+Page-first rerank (D89 exploratory test, 2026-12-15): a variant's `page_first: {job, adapter,
+hot, check}` serves a rerank LoRA trained with the page before the query, so a page's prefix
+(the same tokens for every query) can come from vLLM's prefix cache instead of being recomputed;
+it needs `prefix_match_unit`. As the trace goes, a pair finds what earlier pairs on its page
+left in the cache. `hot: N` is the all-pages-warm upper bound: every search reranks the same N
+pages (`hot_set`: the trace's own pages at the quantiles of its candidates' lengths) and their
+prefixes are read into the cache before the replay (one request per page: the prefix alone, one
+token out), so every pair hits and no page is computed during the replay. Each rerank call logs
+its pairs' tokens and how many came from the cache.
+
 On the pod (runs/runpod/serve_bench.sh):
     python -m slim.serve.replay run CONFIG SETUP OUT [VARIANT]
     python -m slim.serve.replay pairs CONFIG SETUP OUT DATA VARIANT [N]  # -> OUT/<tag>_pairs.jsonl
@@ -147,6 +157,32 @@ def pair_score(lp: dict, yes: int, no: int, logit: bool = False) -> float:
     return float(1 / (1 + np.exp(b - a)))
 
 
+def cache_stats(requests: list[dict], warmup: int, unit: int | None = None) -> dict:
+    """Prefix-cache use of the kept rerank calls (rows with `tokens`: the generate runner):
+    share of pair tokens that came from the cache, share of pairs with any cached token and,
+    for page-first pairs (`prefix`: their page prefix lengths), the share that hit the whole
+    prefix (cached tokens >= `hit_at`, over the pairs where that is not 0)."""
+    rr = [r for r in requests if r["seq"] >= warmup and r["job"] == "rerank" and "tokens" in r]
+    tok = sum(sum(r["tokens"]) for r in rr)
+    cached = [c for r in rr for c in r["cached"]]
+    full = [c >= hit_at(w, unit) for r in rr if "prefix" in r
+            for c, w in zip(r["cached"], r["prefix"], strict=True) if hit_at(w, unit)]  # fmt: skip
+    return {
+        "pairs": len(cached),
+        "pair_tokens": tok,
+        "cached_share": sum(cached) / tok if tok else None,
+        "hit_share": float(np.mean([c > 0 for c in cached])) if cached else None,
+        "prefix_hit_share": float(np.mean(full)) if full else None,
+    }
+
+
+def hit_at(prefix: int, unit: int) -> int:
+    """Where a pair's cache hit lands once its page prefix (`prefix` tokens) was read alone:
+    vLLM keeps that request's state at the last multiple of `unit` (prefix_match_unit) that
+    leaves at least one token to compute."""
+    return (prefix - 1) // unit * unit
+
+
 def turn_seed(rid: str, i: int, seed: int) -> int:
     return int(hashlib.sha256(f"{seed}|{rid}|{i}".encode()).hexdigest()[:8], 16)
 
@@ -182,7 +218,7 @@ class Formats:
     def __init__(self, job: str, kind: str, cfg: dict, tok):
         self.job, self.kind, self.cfg, self.tok = job, kind, cfg, tok
         self.spec = cfg.get("specialist", False)
-        self._cuts = {}
+        self._cuts, self._pre = {}, {}
 
     def ids(self, text: str, special: bool = False) -> list[int]:
         return self.tok(text, add_special_tokens=special)["input_ids"]
@@ -217,12 +253,38 @@ class Formats:
 
         if pid not in self._cuts:
             self._cuts[pid] = self.cut(text, self.cfg["max_page_tokens"])
-        return self.ids(rerank_text(q, self._cuts[pid]), special=self.spec)
+        first = self.cfg.get("page_first", False)
+        return self.ids(rerank_text(q, self._cuts[pid], first), special=self.spec)
+
+    def prefix(self, pid: str, text: str) -> list[int]:
+        """A page-first pair's tokens up to the query, the same for every query on the page."""
+        from slim.train.text_lora import rerank_prefix
+
+        if pid not in self._pre:
+            if pid not in self._cuts:
+                self._cuts[pid] = self.cut(text, self.cfg["max_page_tokens"])
+            self._pre[pid] = self.ids(rerank_prefix(self._cuts[pid]), special=self.spec)
+        return self._pre[pid]
 
 
-def prepare(trajs: list[dict], pages: dict[str, str], fmts: dict[str, Formats]) -> list[dict]:
+def hot_set(trajs: list[dict], pages: dict[str, str], fr: Formats, n: int) -> list[str]:
+    """The `n` pages every search of a `hot` variant reranks: candidates of these trajectories
+    whose page-prefix token counts sit at `n` evenly spaced quantiles of all candidate slots'
+    counts, so a search's pair tokens keep the trace's mean and spread. Deterministic."""
+    slots = [p for t in trajs for s in t["steps"] if s["k"] == "search" for p in s["cands"]]
+    size = {p: len(fr.prefix(p, pages[p])) for p in dict.fromkeys(slots)}
+    hot = []
+    for q in np.percentile([size[p] for p in slots], [(i + 0.5) * 100 / n for i in range(n)]):
+        hot.append(min((p for p in size if p not in hot), key=lambda p: abs(size[p] - q)))
+    return hot
+
+
+def prepare(trajs: list[dict], pages: dict[str, str], fmts: dict[str, Formats],
+            hot: list[str] | None = None) -> list[dict]:  # fmt: skip
     """Token ids of every request, built before any timing: turns as prompt ids, searches as
-    {text, image, pairs}."""
+    {text, image, pairs}; with a page-first rerank also `prefix`, each pair's page prefix ids,
+    and it fails here if a pair does not start with its page's prefix. `hot`: every search
+    reranks these pages instead of its own candidates."""
     out = []
     for t in trajs:
         prompts = iter(tr.turn_prompts(t["steps"]))
@@ -231,15 +293,19 @@ def prepare(trajs: list[dict], pages: dict[str, str], fmts: dict[str, Formats]) 
             if s["k"] == "turn":
                 steps.append({"k": "turn", "ids": next(prompts), "n_out": s["n_out"]})
             else:
-                q = s["query"]
-                steps.append(
-                    {
-                        "k": "search",
-                        "text": fmts["text"].query(q),
-                        "image": fmts["image"].query(q),
-                        "pairs": [fmts["rerank"].pair(q, p, pages[p]) for p in s["cands"]],
-                    }
-                )
+                q, fr, cands = s["query"], fmts["rerank"], hot or s["cands"]
+                step = {
+                    "k": "search",
+                    "text": fmts["text"].query(q),
+                    "image": fmts["image"].query(q),
+                    "pairs": [fr.pair(q, p, pages[p]) for p in cands],
+                }
+                if fr.cfg.get("page_first"):
+                    step["prefix"] = [fr.prefix(p, pages[p]) for p in cands]
+                    for x, w, p in zip(step["pairs"], step["prefix"], cands, strict=True):
+                        if x[: len(w)] != w or len(x) <= len(w):
+                            raise RuntimeError(f"{p}: a pair does not start with its page prefix")
+                steps.append(step)
         out.append({"rid": t["rid"], "steps": steps})
     return out
 
@@ -331,6 +397,9 @@ class Engine:
             "async_scheduling": vc.scheduler_config.async_scheduling,
             "scheduler_cls": str(vc.scheduler_config.scheduler_cls),
         }
+        cc = vc.cache_config  # the prefix cache: its pool in blocks (576 tokens for this model)
+        for k in ("num_gpu_blocks", "prefix_match_unit", "mamba_cache_mode", "kv_offloading_size"):
+            info[f"cache_{k}"] = getattr(cc, k, None)
         if sp.get("vision_fp32"):
             from slim.serve import vision_fp32 as vf
 
@@ -380,20 +449,35 @@ class Engine:
         )
         return o.outputs.data.float().cpu().numpy()
 
-    async def score(self, ids: list[int], lora, prio: int = 0, logit: bool = False) -> float:
+    async def score(
+        self,
+        ids: list[int],
+        lora,
+        prio: int = 0,
+        info: dict | None = None,
+        cold: bool = False,
+        logit: bool = False,
+    ) -> float:
         """Rerank score: P(yes) over [yes, no] (generate) or the seq-cls head (classify).
-        `logit` (generate): logit(yes) - logit(no), the score the HF side ranks by. It asks for
-        these two tokens' logprobs by id (`logprob_token_ids`): the raw top 2 often lack one,
-        most of all at an early exit. The timed path keeps the request of rounds 1-4."""
+        `logit` (generate): logit(yes) - logit(no), the score the HF side ranks by. Both
+        tokens' logprobs are asked for by id (`logprob_token_ids`): the raw top 2 are taken
+        before `allowed_token_ids`, over the vocab, and often lack one. On the generate runner
+        `info` gets `cached` (prompt tokens served from the prefix cache), `logit` (yes - no) and
+        `both` (the engine returned both); `cold` computes the whole prompt, reading nothing from
+        the cache."""
         from vllm.inputs import TokensPrompt
 
         if self.runner == "generate":
             from vllm import SamplingParams
 
             yes, no = self.yes_no
-            ask = {"logprob_token_ids": [yes, no]} if logit else {}
             sp = SamplingParams(
-                max_tokens=1, temperature=0, allowed_token_ids=[yes, no], logprobs=2, **ask
+                max_tokens=1,
+                temperature=0,
+                allowed_token_ids=[yes, no],
+                logprobs=2,
+                logprob_token_ids=[yes, no],
+                skip_reading_prefix_cache=cold or None,
             )
             o = await self._last(
                 self.llm.generate(
@@ -404,7 +488,12 @@ class Engine:
                     priority=prio,
                 )
             )
-            return pair_score(o.outputs[0].logprobs[0], yes, no, logit)  # raw logprobs
+            lp = o.outputs[0].logprobs[0]
+            if info is not None:  # `both`: neither logprob is the -1e4 stand-in
+                a, b = (lp[t].logprob if t in lp else -1e4 for t in (yes, no))
+                info |= {"cached": o.num_cached_tokens or 0, "logit": float(a - b),
+                         "both": yes in lp and no in lp}  # fmt: skip
+            return pair_score(lp, yes, no, logit)
         from vllm import PoolingParams
 
         o = await self._last(
@@ -417,6 +506,23 @@ class Engine:
             )
         )
         return float(o.outputs.data.float().view(-1)[0])
+
+    async def warm(self, ids: list[int], lora, prio: int = 0) -> int:
+        """Reads a page-first prefix (one token out), which leaves its state in the prefix cache
+        under this LoRA; returns how many of its tokens were already cached."""
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
+
+        o = await self._last(
+            self.llm.generate(
+                TokensPrompt(prompt_token_ids=ids),
+                SamplingParams(max_tokens=1, temperature=0),
+                self.rid(),
+                lora_request=lora,
+                priority=prio,
+            )
+        )
+        return o.num_cached_tokens or 0
 
     async def turn(
         self, ids: list[int], n_out: int, sampling: dict, seed: int, lora, prio: int = 0
@@ -467,12 +573,23 @@ class Setup:
         sc = cfg["setups"][name]
         seed = cfg["seed"]
         # a variant's `concurrency` sets which stream counts it replays, `rerank_k` how many of
-        # a search's candidates are reranked (the first k) and `loras` which adapter a job loads
-        # ({job: {path: ...}}); none of them is an engine arg
+        # a search's candidates are reranked (the first k), `loras` which adapter a job loads
+        # ({job: {path: ...}}) and `page_first` ({job, adapter, hot, check}) swaps in a
+        # page-first rerank LoRA with its job config; none of them is an engine arg
         g = cfg["grid"][variant] if variant else {}
-        over = {k: v for k, v in g.items() if k not in ("concurrency", "rerank_k", "loras")}
+        over = {
+            k: v
+            for k, v in g.items()
+            if k not in ("concurrency", "rerank_k", "loras", "page_first")
+        }
         swap = g.get("loras", {})
         self.rerank_k = g.get("rerank_k")
+        pf = g.get("page_first") or {}
+        self.hot, self.check = pf.get("hot"), pf.get("check", False)
+        self.unit = over.get("prefix_match_unit")  # token step of a prefix-cache hit, if set
+        if pf and not self.unit:
+            raise ValueError(f"{variant}: page_first needs prefix_match_unit")
+        self.jobs = cfg["jobs"][name] | ({"rerank": pf["job"]} if pf else {})
         specs = {
             n: s
             | {
@@ -481,6 +598,9 @@ class Setup:
             }
             for n, s in sc["engines"].items()
         }
+        if pf:  # every engine that holds the rerank LoRA gets the page-first adapter instead
+            specs = {n: s | {"loras": s["loras"] | {"rerank": {"path": pf["adapter"]}}}
+                     if "rerank" in s["loras"] else s for n, s in specs.items()}  # fmt: skip
         self.engines = {n: Engine(n, s, workdir, seed) for n, s in specs.items()}
         self.route = {}
         for e in self.engines.values():
@@ -523,7 +643,7 @@ class Setup:
             if e.runner == "generate":
                 e.yes_no = (tok.convert_tokens_to_ids("yes"), tok.convert_tokens_to_ids("no"))
             if job != "agent":
-                jc = yaml.safe_load(Path(self.cfg["jobs"][self.name][job]).read_text("utf-8"))
+                jc = yaml.safe_load(Path(self.jobs[job]).read_text("utf-8"))
                 self.fmts[job] = Formats(job, e.runner, jc, tok)
         info["canary"] = await self.canary()
         return info
@@ -585,12 +705,14 @@ class Setup:
                 continue
             n = seq[0] - 1
             pairs = s["pairs"][: self.rerank_k] if self.rerank_k else s["pairs"]
+            pre = s.get("prefix", [])[: len(pairs)]  # page-first: each pair's page prefix
             seq[0] += 1 + len(pairs)  # text + image + the K pairs
 
-            async def timed(job, coro, n=n):
+            async def timed(job, coro, more=None, n=n):
                 t0 = time.perf_counter()
                 await coro
-                log["requests"].append({"seq": n, "job": job, "t0": t0, "t1": time.perf_counter()})
+                row = {"seq": n, "job": job, "t0": t0, "t1": time.perf_counter()}
+                log["requests"].append(row | (more() if more else {}))
 
             t_search = time.perf_counter()
             et, lt = self.lora("text")
@@ -601,10 +723,20 @@ class Setup:
             )
             er, lr = self.lora("rerank")
             pr = self.prio("rerank")
-            await timed("rerank", asyncio.gather(*[er.score(p, lr, pr) for p in pairs]))
+            infos = [{} for _ in pairs]
+
+            def cache_use(pairs=pairs, pre=pre, infos=infos) -> dict:
+                if not all("cached" in i for i in infos):  # only the generate runner tells
+                    return {}
+                use = {"tokens": [len(p) for p in pairs], "cached": [i["cached"] for i in infos]}
+                return use | ({"prefix": [len(w) for w in pre]} if pre else {})
+
+            scores = [er.score(p, lr, pr, i) for p, i in zip(pairs, infos, strict=True)]
+            await timed("rerank", asyncio.gather(*scores), cache_use)
             log["requests"].append(
-                {"seq": n, "job": "search", "t0": t_search, "t1": time.perf_counter()}
-            )
+                {"seq": n, "job": "search", "t0": t_search, "t1": time.perf_counter(),
+                 "rid": t["rid"]}
+            )  # fmt: skip
         q["t1"] = time.perf_counter()
         log["questions"].append(q)
 
@@ -694,13 +826,23 @@ async def run_setup(
         res["engines"] = await setup.start()
         time.sleep(1.0)
         res["vram_idle_mib"] = peak.now
+        if setup.check:  # the page-first prefix check on dev pairs, in an engine with no load
+            from slim.eval import pagefirst
+
+            pc = cfg["prefix_check"] | (setup.check if isinstance(setup.check, dict) else {})
+            res["prefix_check"] = await pagefirst.gpu_check(setup, pc, out / f"{tag}_prefix.jsonl")
         half = [t for t in trace["trajectories"] if t["half"] == cfg["half"]]
         runs = []
         concs = (cfg["grid"][variant] if variant else {}).get("concurrency", cfg["concurrency"])
         for conc in concs:
             n = cfg["trajectories"][conc] if isinstance(cfg["trajectories"], dict) else len(half)
             sub = half[:n]
-            reqs = prepare(sub, trace["pages"], setup.fmts)
+            hot = setup.hot and hot_set(sub, trace["pages"], setup.fmts["rerank"], setup.hot)
+            reqs = prepare(sub, trace["pages"], setup.fmts, hot)
+            if hot:  # the upper bound: these pages' states are in the cache before the clock starts
+                er, lr = setup.lora("rerank")
+                pre = [setup.fmts["rerank"].prefix(p, trace["pages"][p]) for p in hot]
+                got = await asyncio.gather(*[er.warm(w, lr) for w in pre])
             peak.reset()
             log = await setup.replay(reqs, conc)
             s = summarize(log["questions"], log["requests"], cfg["warmup_requests"])
@@ -710,7 +852,10 @@ async def run_setup(
                 "wall_s": log["wall_s"],
                 "peak_vram_mib": peak.mib,
                 "rids": [t["rid"] for t in sub],
+                "page_cache": cache_stats(log["requests"], cfg["warmup_requests"], setup.unit),
             }
+            if hot:
+                s["hot"] = {"pages": hot, "prefix_tokens": [len(w) for w in pre], "cached": got}
             runs.append(s)
             print(
                 f"{tag} c={conc}",
@@ -723,6 +868,7 @@ async def run_setup(
                             "questions_kept",
                             "peak_vram_mib",
                             "out_tokens_mismatch",
+                            "page_cache",
                         )
                     }
                 ),
@@ -845,6 +991,8 @@ def wandb_log(run_dir: str) -> None:
                 if k not in s:
                     continue
                 flat |= {f"{k}/p50": s[k]["p50"], f"{k}/p95": s[k]["p95"]}
+            pc = s.get("page_cache", {})
+            flat |= {f"page_cache/{k}": v for k, v in pc.items() if not isinstance(v, dict)}
             w.log(flat)
         w.summary.update(
             {

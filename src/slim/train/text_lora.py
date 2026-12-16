@@ -14,7 +14,7 @@ Qwen3-Reranker as a one-logit seq-cls model with its head trained (D52).
 - `rerank`: Qwen3-Reranker's prompt, score = logit(yes) - logit(no) at the last position (one
   token, as served: allowed_token_ids [yes, no], logprobs), softmax cross-entropy over one
   positive and its hard negatives (D52 step 4). Data: D52's groups (rerank_train_negs.jsonl) and
-  page text (train_search/modal/pages.json).
+  page text (train_search/modal/pages.json). `page_first: true` puts the page before the query.
 
     python -m slim.train.text_lora CFG --data DIR --out DIR [--max-steps N]   # GPU job
 OUT gets adapter/ (PEFT; vLLM copy via slim.serve.adapters.vllm_adapter), history.json, meta.json;
@@ -103,7 +103,16 @@ def embed_mask(batch: list[dict], pages: list[str]) -> np.ndarray:
     return m
 
 
-def rerank_text(query: str, page: str) -> str:
+def rerank_prefix(page: str) -> str:
+    """Page-first prompt up to the query: the same text, and the same tokens, for every query
+    on this page (it ends on `<Query>:`, which Qwen's tokenizer never merges with what follows),
+    so a server can compute a page's state once and reuse it (D89 page-first test)."""
+    return f"{PRE}<Instruct>: {TASK}\n<Document>: {page}\n<Query>:"
+
+
+def rerank_text(query: str, page: str, page_first: bool = False) -> str:
+    if page_first:  # config `page_first: true`: the page before the query
+        return f"{rerank_prefix(page)} {query}{SUF}"
     return f"{PRE}<Instruct>: {TASK}\n<Query>: {query}\n<Document>: {page}{SUF}"
 
 
@@ -202,7 +211,8 @@ class Arm:
         return ps if self.spec else [self.chat(self.cfg["page_instruction"], x) for x in ps]
 
     def pair(self, query: str, page: str) -> str:
-        return rerank_text(query, self.cut(page, self.cfg["max_page_tokens"]))
+        return rerank_text(query, self.cut(page, self.cfg["max_page_tokens"]),
+                           self.cfg.get("page_first", False))  # fmt: skip
 
     def toks(self, texts: list[str]):  # a specialist's tokenizer adds its own end token
         return self.tok(texts, padding=True, return_tensors="pt",

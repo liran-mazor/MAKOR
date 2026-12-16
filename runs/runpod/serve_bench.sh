@@ -9,7 +9,8 @@
 #   once per variant in a fresh process), SETUP_MIN (45, time limit per setup and variant),
 #   POD_NAME (makor-p3-serving), PAIRS (SETUP-VARIANT, e.g. C-exit16: after the replays that
 #   variant scores the pairs of PAIRS_DATA (data/processed/p3_eval/teacher_check) through its
-#   served rerank path, `slim.serve.replay pairs`; PAIRS_LIMIT questions, 0 = all))
+#   served rerank path, `slim.serve.replay pairs`; PAIRS_LIMIT questions, 0 = all),
+#   EXTRA (more files to ship, e.g. a prefix check's dev pairs))
 # Needs RUNPOD_API_KEY in .env (weights download anonymously).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -25,14 +26,16 @@ PAIRS=${PAIRS:-} PAIRS_DATA=${PAIRS_DATA:-data/processed/p3_eval/teacher_check}
 PAIR_FILES=""
 [ -z "$PAIRS" ] || PAIR_FILES="$PAIRS_DATA/cands.jsonl $PAIRS_DATA/pages.json"
 for f in $PAIR_FILES; do [ -s "$f" ] || { echo "missing $f"; exit 1; }; done
-# every adapter (the setups', and the ones this run's variants swap in), job config and
-# model@revision the config names
+# every adapter (the setups', and the ones this run's variants swap in, page-first included), job
+# config and model@revision the config names
 read -r ADAPTERS JOBCFGS MODELS < <(uv run python -c "
 import yaml; c = yaml.safe_load(open('$CFG', encoding='utf-8'))
 e = [x for s in c['setups'].values() for x in s['engines'].values()]
+pf = [c['grid'][v]['page_first'] for v in '$VARIANTS'.split() if 'page_first' in c['grid'][v]]
 a = sorted({l['path'] for x in e for l in x['loras'].values()}
-           | {l['path'] for v in '$VARIANTS'.split() for l in c['grid'][v].get('loras', {}).values()})
-j = sorted({p for s in c['jobs'].values() for p in s.values()})
+           | {l['path'] for v in '$VARIANTS'.split() for l in c['grid'][v].get('loras', {}).values()}
+           | {x['adapter'] for x in pf})
+j = sorted({p for s in c['jobs'].values() for p in s.values()} | {x['job'] for x in pf})
 m = sorted({x['model'] + '@' + x['revision'] for x in e})
 print(','.join(a), ','.join(j), ','.join(m))" | tr -d '\r')
 SHA=$(git rev-parse HEAD)
@@ -46,15 +49,13 @@ pod_up "${POD_NAME:-makor-p3-serving}" "$GPUS" "${CLOUD:-COMMUNITY}" 1 120 "${MA
 RATE=$(gql 'query($i: PodFilter) { pod(input: $i) { costPerHr } }' "{\"i\": {\"podId\": \"$POD\"}}" |
   json "d['pod']['costPerHr']" | tr -d '\r')
 echo "shipping code, config, trace and adapters"
-# ~1.5 GB, one ssh stream per adapter (one stream has crawled at <1 MB/s); a stalled upload
-# must not keep a paid pod idle
+# code and configs in one tar stream; the trace and the adapters (~1.5 GB) over many (pod.sh
+# psend): one stream per adapter has crawled, and a stalled upload keeps a paid pod idle
 "${SSH[@]}" "mkdir -p /app"
-ship() { tar cf - "$@" | timeout 1500 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
-ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } "$TRACE" $PAIR_FILES
-SHIPS=""
-for a in ${ADAPTERS//,/ }; do ship "$a/adapter_config.json" "$a/adapter_model.safetensors" &
-  SHIPS="$SHIPS $!"; done
-for p in $SHIPS; do wait "$p"; done
+ship() { tar cf - "$@" | timeout 600 "${SSH[@]}" "tar xf - --no-same-owner -C /app"; }
+ship pyproject.toml README.md src/slim "$CFG" ${JOBCFGS//,/ } \
+  $(printf '%s/adapter_config.json ' ${ADAPTERS//,/ })
+psend "$TRACE" $PAIR_FILES ${EXTRA:-} $(printf '%s/adapter_model.safetensors ' ${ADAPTERS//,/ })
 set +e
 # ssh joins arguments with spaces and drops empty ones: lists travel comma-separated, the one
 # that may be empty goes last

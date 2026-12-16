@@ -1,6 +1,9 @@
 # Shared RunPod helpers, sourced by the runs/runpod/*.sh jobs (rerank_seeds.sh and
 # score_grid.sh still carry their own copy). Needs RUNPOD_API_KEY in .env.
 #   pod_up NAME GPUS CLOUD GPU_COUNT DISK_GB MAX_H  -> sets POD, SSH (array); terminates on exit
+#   env DATA_CENTER (optional) pins the data center, e.g. EUR-IS-2: without it RunPod may place
+#   the pod where this machine reaches it badly (OC-AU-1: 700 ms, 25% loss, uploads stall)
+#   psend FILE...  -> big files to /app over many SSH streams, sha256-checked (after pod_up)
 export RUNPOD_API_KEY=$(grep -E '^RUNPOD_API_KEY=' .env | cut -d= -f2- | tr -d '"\r')
 IMAGE=${IMAGE:-runpod/pytorch:2.8.0-py3.11-cuda12.8.1-cudnn-devel-ubuntu22.04}
 gql() {  # gql QUERY [VARIABLES_JSON] -> data as JSON; errors fail loudly
@@ -35,6 +38,7 @@ pod_up() {
     'cloudType': '$cloud', 'containerDiskInGb': $disk, 'volumeInGb': 0, 'ports': '22/tcp',
     'startSsh': True, 'supportPublicIp': True, 'terminateAfter': '$deadline',
     'minCudaVersion': '${MIN_CUDA:-12.8}',
+    **({'dataCenterId': '${DATA_CENTER:-}'} if '${DATA_CENTER:-}' else {}),
     'env': [{'key': 'PUBLIC_KEY', 'value': open(sys.argv[1]).read().strip()}]}}))" "$TMP/key.pub")
   out=$(gql 'mutation($i: PodFindAndDeployOnDemandInput) {
     podFindAndDeployOnDemand(input: $i) { id costPerHr machine { gpuDisplayName } } }' "$vars")
@@ -59,4 +63,33 @@ print(f\"{p[0]['ip']}:{p[0]['publicPort']}\" if p else '')" | tr -d '\r\n') || t
     "root@${addr%:*}")
   for _ in $(seq 60); do "${SSH[@]}" true 2>/dev/null && break; sleep 5; done
   "${SSH[@]}" true || { echo "ssh never answered"; exit 1; }
+}
+
+# One SSH stream on a long path with packet loss carries tens of kB/s whatever the link can do
+# (2026-12-16: 3% loss on the local uplink, three 244 MB adapters did not arrive in 25 minutes);
+# streams add up. Files go as 4 MiB ranges over $STREAMS streams, a failed range is sent again.
+psend() {
+  local mib=1048576 n=${STREAMS:-48} f i k size pids="" t0
+  t0=$(date +%s)
+  for f in "$@"; do
+    size=$(wc -c <"$f")
+    for ((i = 0; i * mib < size; i += 4)); do echo "$f $i"; done
+  done >"$TMP/ranges"
+  "${SSH[@]}" "cd /app && mkdir -p $(for f in "$@"; do dirname "$f"; done | sort -u | tr '\n' ' ')"
+  for ((k = 0; k < n; k++)); do
+    (awk -v k="$k" -v n="$n" 'NR % n == k' "$TMP/ranges" | while read -r f i; do
+      for _ in 1 2 3 4 5; do
+        dd if="$f" bs=$mib skip="$i" count=4 2>/dev/null | timeout 600 "${SSH[@]}" \
+          "dd of='/app/$f' bs=$mib seek=$i conv=notrunc 2>/dev/null" && continue 2
+        sleep 5
+      done
+      exit 1
+    done) &
+    pids="$pids $!"
+    sleep 0.3
+  done
+  for k in $pids; do wait "$k" || { echo "psend: a range failed five times"; return 1; }; done
+  [ "$(sha256sum "$@" | cut -c1-64)" = "$("${SSH[@]}" "cd /app && sha256sum $*" | cut -c1-64)" ] ||
+    { echo "psend: sha256 differs on the pod"; return 1; }
+  echo "sent $(wc -l <"$TMP/ranges" | tr -d ' ') ranges of 4 MiB in $(($(date +%s) - t0)) s"
 }
