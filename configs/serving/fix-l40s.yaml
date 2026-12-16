@@ -89,6 +89,20 @@ grid:
   fp8: {max_num_batched_tokens: 4096, kv_cache_dtype: fp8, quantization: fp8}
   fp8x: {max_num_batched_tokens: 4096, kv_cache_dtype: fp8, quantization: fp8,
          kv_cache_memory_bytes: 8589934592}
+
+  # round 5b (2026-12-16, after round 5, before these runs): round 5 with its two start-up
+  # failures fixed. FP8 KV on the Triton attention backend (no kernel build on the pod), with a
+  # bf16 Triton control so the backend change is not counted as the FP8 effect; FP8 weights with
+  # the vision tower left in bf16 (vLLM 0.34 online quantization `ignore`, fnmatch on the prefix)
+  tri: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN}
+  kvfp8t: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8}
+  wfp8v: {max_num_batched_tokens: 4096, quantization: fp8,
+          quantization_config: {ignore: ["visual.*"]}}
+  fp8t: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8,
+         quantization: fp8, quantization_config: {ignore: ["visual.*"]}}
+  fp8xt: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8,
+          quantization: fp8, quantization_config: {ignore: ["visual.*"]},
+          kv_cache_memory_bytes: 8589934592}
 jobs:
   A:
     text: configs/p3/text-search-qwen3-embedding-4b.yaml
