@@ -76,12 +76,16 @@ for f in glob.glob('/out/*.log') + glob.glob('/out/' + sys.argv[1] + '*/meta.jso
 }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 step "env"
-# transformers as the dev machine and cpt.sh; fla + causal-conv1d give the Gated DeltaNet kernels
+# p3_train.sh's venv: the image's torch 2.8 dev build ships Triton 3.3, on which fla's Gated
+# DeltaNet kernels fail to compile on Hopper (2026-12-16 smoke); torch 2.9.1 brings a newer Triton
 ( set -e
-  pip install -q "transformers==5.23.0" "peft==0.22.0" wandb pyyaml huggingface_hub safetensors \
-    numpy bm25s flash-linear-attention "jinja2>=3.1.6"
-  pip install -q --no-build-isolation causal-conv1d  # its setup imports torch
+  pip install -q uv
+  uv venv -q -p 3.12 /venv
+  VIRTUAL_ENV=/venv uv pip install -q "torch==2.9.1" "transformers==5.23.0" "peft==0.22.0" wandb \
+    pyyaml huggingface_hub safetensors numpy bm25s flash-linear-attention "jinja2>=3.1.6" \
+    "https://github.com/Dao-AILab/causal-conv1d/releases/download/v1.7.0/causal_conv1d-1.7.0+cu12torch2.9cxx11abiTRUE-cp312-cp312-linux_x86_64.whl"
 ) > /out/env.log 2>&1 || { tail -20 /out/env.log; step "env failed"; finish FAILED; }
+. /venv/bin/activate
 python -c "import torch, transformers, peft, fla, causal_conv1d; assert torch.cuda.is_available()
 print('torch', torch.__version__, 'transformers', transformers.__version__, 'peft', peft.__version__)"
 export PYTHONPATH=/app/src HF_HUB_DISABLE_XET=1
