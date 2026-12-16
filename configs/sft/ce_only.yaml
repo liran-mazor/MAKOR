@@ -1,0 +1,4 @@
+# CE-only ablation (D27): the same episodes without the teacher's logits.
+extends: main.yaml
+name: sft-ce-only
+kl_weight: 0.0

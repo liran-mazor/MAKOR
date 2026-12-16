@@ -1,0 +1,4 @@
+# Raw-CPT start (D79, D90): raw-s0 dose 16 + chat vector, else as main.
+extends: main.yaml
+name: sft-raw
+start: raw-s0/dose-16

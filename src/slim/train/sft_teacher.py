@@ -477,10 +477,14 @@ def renderable(rec: dict) -> bool:
     return True
 
 
-def keep(rec: dict, require_cited_ok: bool = False) -> bool:
+def keep(rec: dict, require_cited_ok: bool = False, drop_rejected_refusals: bool = False) -> bool:
     """The harness grade: within TOL of the code gold (scale-aware), or an abstention on an
-    unanswerable question. Optionally also a supported citation (cited_ok)."""
+    unanswerable question. Optionally also a supported citation (cited_ok). Optionally drop an
+    abstention after a rejected answer: the harness takes one number only, so a rating, list or
+    breakdown the teacher found is rejected and it then refuses (hand check 2026-12-16)."""
     if rec.get("failed") or not rec["grade"]["correct"]:
+        return False
+    if drop_rejected_refusals and rec["type"] == "unanswerable" and rec.get("rejected_answers"):
         return False
     if rec["type"] != "unanswerable" and require_cited_ok and not rec["grade"]["cited_ok"]:
         return False
@@ -488,15 +492,15 @@ def keep(rec: dict, require_cited_ok: bool = False) -> bool:
 
 
 def keep_report(
-    recs: list[dict], qs: list[dict], require_cited_ok: bool = False
+    recs: list[dict], qs: list[dict], require_cited_ok: bool = False, drop_rej: bool = False
 ) -> tuple[dict, list[str], list[str]]:
     """Keep rates over the asked questions (a lost or missing episode counts as not kept).
     Returns the report, the training ids, and the number-correct ids (all scored, so a
     number-only SFT can be trained later from the same run)."""
     by_id = {r["id"]: r for r in recs}
-    kept = {i for i, r in by_id.items() if keep(r, require_cited_ok)}
-    cited = {i for i, r in by_id.items() if keep(r, True)}
-    number = {i for i, r in by_id.items() if keep(r, False)}
+    kept = {i for i, r in by_id.items() if keep(r, require_cited_ok, drop_rej)}
+    cited = {i for i, r in by_id.items() if keep(r, True, drop_rej)}
+    number = {i for i, r in by_id.items() if keep(r, False, drop_rej)}
 
     def rate(sel) -> dict:
         ids = [q["id"] for q in qs if sel(q)]
@@ -526,6 +530,11 @@ def keep_report(
             ),  # fmt: skip
             "lost": dict(lost),
             "require_cited_ok": require_cited_ok,
+            "dropped_rejected_refusals": sum(
+                1 for r in by_id.values() if keep(r) and not keep(r, False, True)
+            )
+            if drop_rej
+            else 0,  # fmt: skip
         },
         sorted(kept),
         sorted(number),
@@ -535,7 +544,12 @@ def keep_report(
 def filter_run(cfg: dict, out: Path) -> dict:
     """train_ids.txt: the SFT set. kept_ids.txt: every number-correct episode, all scored."""
     recs = read_jsonl(sorted((out / "episodes").glob("part-*.jsonl")))
-    rep, train, number = keep_report(recs, pool(cfg), cfg["keep"]["require_cited_ok"])
+    rep, train, number = keep_report(
+        recs,
+        pool(cfg),
+        cfg["keep"]["require_cited_ok"],
+        cfg["keep"].get("drop_rejected_refusals", False),
+    )
     (out / "train_ids.txt").write_text("\n".join(train) + "\n", encoding="utf-8")
     (out / "kept_ids.txt").write_text("\n".join(number) + "\n", encoding="utf-8")
     (out / "keep_report.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")

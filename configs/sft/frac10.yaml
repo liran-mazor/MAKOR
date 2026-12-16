@@ -1,0 +1,4 @@
+# Data-size curve (D6): 10% of the SFT set, a nested prefix of main's order; same epochs.
+extends: main.yaml
+name: sft-frac10
+fraction: 0.1

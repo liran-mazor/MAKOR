@@ -31,6 +31,8 @@ generate:
 keep:
   require_cited_ok: true    # SFT set (train_ids) needs a supported citation (2026-12-09); every
                             # number-correct episode is still scored (kept_ids) for a number-only SFT
+  drop_rejected_refusals: true  # an abstention after a rejected answer is out of both sets: 139 of
+                            # 739 kept refusals, often after finding a rating or list (2026-12-16)
 
 score:
   top_k: 64             # see the note: covers the sampling support (top_k 20) with headroom

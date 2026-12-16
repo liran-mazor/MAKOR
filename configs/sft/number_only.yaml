@@ -1,0 +1,4 @@
+# Number-only set (EVAL_PROTOCOL "Citation filter"): every right-number episode, citation not required.
+extends: main.yaml
+name: sft-number-only
+ids: kept_ids

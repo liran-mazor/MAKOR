@@ -1,0 +1,34 @@
+# SFT of the student on the kept teacher episodes, logit distillation (D27; D23 / D24.6 LoRA).
+# Main run: instruct start, the SFT set (train_ids: right number + supported citation), 100%.
+# The other runs extend this file and change one thing each, so the comparisons share settings.
+# Code: src/slim/train/sft.py. Pod: bash runs/runpod/sft.sh configs/sft/main.yaml
+name: sft-main
+group: sft
+student: Qwen/Qwen3.5-4B
+student_revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a   # as configs/sft/teacher.yaml
+start: instruct          # instruct | raw-s0/dose-16 | synthetic-s0/dose-16 (in cpt_repo, + chat vector)
+cpt_repo: LiranMazor/makor-cpt
+teacher_run: sft-teacher-v3   # HF dataset LiranMazor/makor-sft-teacher, this folder
+ids: train_ids           # train_ids (4,083) | kept_ids (4,177, number-only)
+fraction: 1.0            # data-size curve (D6): a nested prefix of one fixed order
+data_seed: 0             # fixes that order and the validation draw; the same for every run
+val_episodes: 80         # from train_ids, held out of every run (2%); loss only, never picked on
+targets: clean           # as the teacher run scored (sft_teacher target_turn)
+seed: 0
+kl_weight: 1.0           # loss = CE + kl_weight * KL(teacher || student); 0 = CE-only (D27)
+lr: 1.0e-4               # ~10x a full fine-tune's 1e-5 ("LoRA Without Regret"); as the p3 LoRAs
+warmup: 0.03             # linear warmup, then linear decay to 0 (vision_lora.lr_at)
+epochs: 2
+step_tokens: 32768       # loss tokens per optimizer step (~100 turns, ~18 episodes); ~228 steps/epoch
+max_len: 49152           # longest v3 turn is 45,236 tokens (prompt + target); longer turns dropped, counted
+loss_chunk: 1024         # target rows per LM-head chunk (vocab 248,320)
+weight_decay: 0.0
+clip: 1.0
+attn: sdpa
+lora:
+  r: 32                  # 61M params, far above what ~7.5M loss tokens carry; 32 = paper 3's max_lora_rank
+  alpha: 32              # alpha 32 with 1/r scaling ("LoRA Without Regret")
+  dropout: 0.05          # as the other adapters
+  # every linear layer of the language model, MLP included (attention-only LoRA underperforms)
+  target_regex: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|linear_attn\.(in_proj_qkv|in_proj_z|out_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+hf_repo: LiranMazor/makor-sft   # private model repo; <name>/adapter, <name>/adapter_e1

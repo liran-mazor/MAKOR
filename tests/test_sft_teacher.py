@@ -55,6 +55,9 @@ def test_keep_uses_the_harness_grade():
     assert s.keep(ok) and s.keep(scaled) and not s.keep(off)
     assert s.keep(badcite) and not s.keep(badcite, require_cited_ok=True)
     assert s.keep(abstain) and s.keep(abstain, require_cited_ok=True) and not s.keep(halluc)
+    late = abstain | {"rejected_answers": 1}
+    assert s.keep(late) and not s.keep(late, drop_rejected_refusals=True)
+    assert s.keep(abstain, drop_rejected_refusals=True)
     assert not s.keep({"id": "x", "failed": "HTTPError 400"})
     broken = ok | {"messages": [{"role": "assistant", "tool_calls": [
         {"function": {"name": "python", "arguments": "{not json"}}]}]}  # fmt: skip
@@ -237,4 +240,5 @@ def test_search_runs_over_the_stage_root_with_its_own_vectors(tmp_path):
     sr = Search(None, root=tmp_path, vec_dir=vecs)
     assert set(sr.pages) == {"acme_2024_FY"}
     assert sr.first_stage("acme_2024_FY", "פרמיות", np.eye(1, 1024, dtype=np.float32)[0])[0] == (
-        "acme_2024_FY_p1")
+        "acme_2024_FY_p1"
+    )

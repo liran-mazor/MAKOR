@@ -25,7 +25,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 
 - **D16** Reasoning mode: on by default, its cost measured · live · thinking tokens count toward cost.
 - **D17** Full-lifecycle ablation ladder · live (supersedes D11; corpus rule superseded by D26) · each stage a measured rung.
-- **D18** Lifecycle logging and the ladder chart · live · capture everything a run produces only once.
+- **D18** Lifecycle logging and the ladder chart · live · capture everything a run produces only once; entropy alarm on the on-policy arms (2026-12-15).
 - **D19** RL method: GRPO with checker rewards · live · no critic; every answer checkable, so no DPO.
 - **D20** Slice tools, source kinds, how the parser is chosen · live (parser settled by D45) · search, read_page, python.
 - **D21** Phase 1 split into 1 and 1b · live · slice done 2026-10-15; scale-and-freeze phase to ~15 Jan.
@@ -34,7 +34,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D24** Research additions mapped to current practice · live (D24.4 amended by D38; D24.5 superseded by D26) · sub-items D24.1–D24.9.
 - **D25** Ingestion: label pages, vision once on chart and image pages · live · offline, cached, same parse for every model.
 - **D26** Continued pretraining on public Phoenix filings, seen and unseen slices · live · supersedes D24.5 and D17's corpus rule.
-- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B, confirmed by a dev contest vs Qwen3.5-397B (69.7% vs 57.0%, 2026-12-08).
+- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B, confirmed by a dev contest vs Qwen3.5-397B (69.7% vs 57.0%, 2026-12-08); teacher data v3: 4,083 kept of 8,079 after dropping 139 refusals that followed a rejected answer (2026-12-16).
 - **D28** Publication target: ACL/EMNLP 2027 workshop, plus arXiv · live in part · release rule stands; question replaced by D33, venue by D29/D40, approval by D44.
 
 ## Research framing (Nov 2026)
@@ -66,7 +66,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D53** The frontier reference is picked at the final eval, not now · live · pick ~Feb 2027; GPT-5.5 stands in for dev.
 - **D54** Harness model: Qwen3.5-4B; first harness tuning round on dev · live · correctness fixes kept; search is the main failure.
 - **D55** Grounding check: the numbers used must come from the cited row · live · logged every stage, not rewarded; plus a verbalization side metric; optional repair run (Q3).
-- **D56** On-policy distillation becomes a fourth training arm for paper 1 · live · SFT then OPD, matched to SFT then GRPO; cost estimate gates it.
+- **D56** On-policy distillation becomes a fourth training arm for paper 1 · live · SFT then OPD, matched to SFT then GRPO; cost estimate gates it; reachability check and entropy alarm (2026-12-15).
 - **D57** Sandbox outer wall: nsjail around the audit-hook child · live · 36/36 escape tests pass on a Linux VM; cannot start in Modal (gVisor) or a RunPod pod, so the RL box must be a full VM.
 - **D58** Phase 3 baseline: a no-model script ties the 4B on dev · live · always-abstain scores 15/60; report answerable and unanswerable separately.
 - **D59** Score answerable only; keep 25% unanswerable in test; one paragraph in paper 1 · live · amends D7, EVAL_PROTOCOL, D33 falsifier.

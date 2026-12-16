@@ -1,0 +1,4 @@
+# Rewrite-CPT start (D79, D90; EVAL_PROTOCOL "SFT repairs rewrite"): synthetic-s0 dose 16 + chat vector.
+extends: main.yaml
+name: sft-rewrite
+start: synthetic-s0/dose-16
