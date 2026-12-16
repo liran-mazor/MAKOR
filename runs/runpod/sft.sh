@@ -88,7 +88,7 @@ export PYTHONPATH=/app/src HF_HUB_DISABLE_XET=1
 step "teacher data: $TEACHER"
 for t in 1 2 3; do
   timeout 3600 hf download LiranMazor/makor-sft-teacher --repo-type dataset --local-dir /data \
-    --include "$TEACHER/episodes/*" "$TEACHER/scores/*" > /out/data.log 2>&1 && break
+    --include "$TEACHER/episodes/*" --include "$TEACHER/scores/*" > /out/data.log 2>&1 && break
   step "data download try $t failed"; [ "$t" = 3 ] && finish FAILED
 done
 cp "/app/data/processed/sft_teacher/$TEACHER/"*_ids.txt "/data/$TEACHER/"
