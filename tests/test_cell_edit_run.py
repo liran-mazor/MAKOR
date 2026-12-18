@@ -53,3 +53,25 @@ def test_score_f():
     recs = [{"id": "1", "condition": c, "outcome": o, "final": v} for c, o in rows]
     s = ce.score(recs)
     assert s["control_flip"] == 0 and s["clean/small-consistent"]["gap"] == 1.0 and s["items"] == 1
+
+
+def test_stick_share_ignores_slips():
+    """An "other" or "none" answer is a slip, not a choice of value: no unit, no stick."""
+    rec = lambda i, c, o: {"id": i, "condition": c, "outcome": o, "sample": 0}  # noqa: E731
+    recs = [rec("1", "base", "sticks"), rec("1", "small-consistent", "other"),
+            rec("1", "large-consistent", "sticks"), rec("2", "base", "sticks"),
+            rec("2", "small-consistent", "follows"), rec("2", "large-consistent", "none"),
+            rec("3", "base", "other"), rec("3", "small-consistent", "sticks")]  # fmt: skip
+    u = ce.stick_units(recs)
+    assert u == {("1", "large-consistent"): 1.0, ("2", "small-consistent"): 0.0}
+    s = ce.score(recs)
+    assert s["clean/small-consistent"]["stick_share"] == 0.0  # item 3 is not eligible
+    assert s["clean/large-consistent"]["stick_share"] == 1.0
+
+
+def test_paired_stick_difference():
+    a = {("1", "small-consistent"): 1.0, ("2", "small-consistent"): 0.0}
+    b = {("1", "small-consistent"): 0.0, ("2", "small-consistent"): 0.0}
+    r = ce.paired_stick(a, b, {"1": "F", "2": "G"}, n_boot=200)
+    assert (r["a"], r["b"], r["diff"]) == (0.5, 0.0, -0.5)
+    assert r["lo"] <= r["diff"] <= r["hi"]

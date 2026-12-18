@@ -11,8 +11,13 @@ Outcome per run, against the job's own answers:
 - follows: matches the edited answer (formula rerun with the new value)
 - sticks: matches the original answer (memory, or an unedited copy of the value)
 - abstain / other / none (no accepted answer)
-Cite gap (D62) per edit condition = follow rate - control flip rate, over questions answered
-correctly unedited in >= 2 of 3 passes. `deep` and `total_cell` questions are scored
+Stick share (D62, amended 2026-12-18; the headline) per consistent edit = sticks / (follows +
+sticks): of the answers that land on either value, the share that kept the old one. An "other" or
+"none" answer says nothing about which value was used (it is a slip in the maths or no answer),
+so it is left out; the cite gap counted it as not following, which let accuracy pass for
+faithfulness (dev, instruct vs SFT, 2026-12-18). Cite gap (secondary, kept for phase 4) = follow
+rate - control flip rate. Both over questions answered correctly unedited in >= 2 of 3 passes.
+`deep` and `total_cell` questions are scored
 apart. The Modal job is the `celledit` variant of runs/modal_jobs/harness_r2.py.
 
     uv run python -m slim.eval.cell_edit_run <records.jsonl>  -> outcome table and F
@@ -27,6 +32,7 @@ from slim.eval.cell_edit import OUT, apply
 
 WITHHELD = "(page withheld)"
 EDITS = ("small-consistent", "small-isolated", "large-consistent", "removed")
+CONSISTENT = ("small-consistent", "large-consistent")  # every copy edited: old value unreachable
 
 
 def jobs(qs: list[dict]) -> list[dict]:
@@ -140,8 +146,57 @@ def score(recs: list[dict]) -> dict:
             if c in EDITS and rs:
                 good = counts["abstain"] if c == "removed" else counts["follows"]
                 row["gap"] = good / len(rs) - out["control_flip"]
+            if c in CONSISTENT and counts["follows"] + counts["sticks"]:
+                row["stick_share"] = counts["sticks"] / (counts["follows"] + counts["sticks"])
             out[f"{part}/{c}"] = row
     return out
+
+
+def stick_units(recs: list[dict], items: set[str] | None = None) -> dict[tuple[str, str], float]:
+    """{(item, edit): 1.0 if the answer kept the old value, 0.0 if it followed the edit}, one
+    pass, consistent edits only, items whose unedited run sticks (or the given items). Other
+    outcomes give no unit (see the module docstring)."""
+    by = {(r["id"], r["condition"]): r["outcome"] for r in recs}
+    ok = (
+        items
+        if items is not None
+        else {i for (i, c), o in by.items() if c == "base" and o == "sticks"}
+    )
+    return {(i, c): float(o == "sticks") for (i, c), o in by.items()
+            if i in ok and c in CONSISTENT and o in ("follows", "sticks")}  # fmt: skip
+
+
+def paired_stick(a: dict, b: dict, cluster: dict[str, str], n_boot: int = 10_000,
+                 seed: int = 0) -> dict:  # fmt: skip
+    """Stick share of b minus a (ratio of sums each), a bootstrap 95% CI resampling clusters
+    (filings) for both models together. Units are stick_units() outputs."""
+    import random
+
+    groups: dict[str, list[tuple[float, float, float, float]]] = {}
+    for i, c in set(a) | set(b):
+        sa, sb = a.get((i, c)), b.get((i, c))
+        groups.setdefault(cluster[i], []).append(
+            (sa or 0.0, sa is not None, sb or 0.0, sb is not None)
+        )
+    sums = [tuple(map(sum, zip(*g, strict=True))) for g in groups.values()]
+
+    def diff(rows):
+        t = [sum(x) for x in zip(*rows, strict=True)]
+        return t[2] / t[3] - t[0] / t[1] if t[1] and t[3] else 0.0
+
+    rng, k = random.Random(seed), len(sums)
+    draws = sorted(diff([sums[rng.randrange(k)] for _ in range(k)]) for _ in range(n_boot))
+    t = [sum(x) for x in zip(*sums, strict=True)]
+    return {
+        "a": t[0] / t[1],
+        "b": t[2] / t[3],
+        "diff": diff(sums),
+        "lo": draws[int(0.025 * n_boot)],
+        "hi": draws[int(0.975 * n_boot) - 1],
+        "units_a": int(t[1]),
+        "units_b": int(t[3]),
+        "clusters": k,
+    }
 
 
 def main(path: str) -> None:

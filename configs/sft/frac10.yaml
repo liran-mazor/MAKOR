@@ -1,4 +1,5 @@
 # Data-size curve (D6): 10% of the SFT set, a nested prefix of main's order; same epochs.
 extends: main.yaml
+# start: set to the winning SFT start (instruct / raw / rewrite) before launch (D6, 2026-12-16)
 name: sft-frac10
 fraction: 0.1

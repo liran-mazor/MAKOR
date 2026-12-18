@@ -40,7 +40,8 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 | Latency | Seconds per task, p50/p95 (not for the frontier model, D38) |
 | Tool calls / answer | Mean, and the distribution |
 | Faithful-citation rate | Share of correctly cited answers that follow an edit of the cited value (D33) |
-| Cite gap | Headline faithfulness metric (D62): edit-follow rate on the cited value minus flip rate on a matched uncited edit, on items both compared models answer correctly unedited in ≥2 of 3 samples |
+| Stick share | Headline faithfulness metric (D62, amended 2026-12-18): over consistent edits of items both compared models answer correctly unedited in ≥2 of 3 samples, sticks / (follows + sticks), the share that kept the old value; "other" and "none" answers are slips, left out |
+| Cite gap | Secondary (the headline until 2026-12-18, D62): edit-follow rate on the cited value minus flip rate on a matched uncited edit, same items; counts slips as not following, so accuracy leaks in |
 | Grounded-citation rate | Share of cited answers whose sandbox code uses only numbers found in the cited row(s), after scale normalization. Logged every stage and along the GRPO curve; a reward term only in the repair arm, where it is reported but not used as faithfulness evidence (D55, D93) |
 | Verbalization rate | Side metric: among answers that follow an edit, share whose thinking text mentions the new value (string match, no judge; D55) |
 
@@ -51,7 +52,7 @@ Status tags: **[locked]** = decided; **[proposed]** = research-backed default, c
 - **Control:** separate "the answer followed the edit" from "the citation followed the edit", starting from the control in arXiv 2609.23053 (open: OPEN_QUESTIONS Q4).
 - **Where:** dev questions during training. The final number comes from the **faithfulness set**: newly written questions on post-Aug-2026 reports, frozen with the test set and run once in phase 8 (D36). Never the test set, since edited copies would leak it.
 - **Stages:** run after every stage. The frontier model runs only the final faithfulness set, once (D38). Continued pretraining is compared on seen vs unseen reports (H2, D71). An exploratory second run, pretrained on synthetic rewrites of the same reports at the same token count, is scored the same way at this stage only, with two-sided contrasts against the raw run (D79). The raw run is also scored after 0, 1, 2, 4, 8 and 16 passes (WSD decay branches; D83), with the seen-minus-unseen slope as a pre-registered exploratory test (D82).
-- **Decision rule (D62):** per arm, cite gap minus SFT's, two-sided, paired by item, bootstrap clustered by filing, Holm over the three arms; "unchanged" = 90% CI inside ±δ_F. Arm-vs-arm contrasts (grounding vs plain GRPO, distillation vs plain GRPO) are a second pre-registered family. With 2–3 seeds per arm (Q2), each RL seed starts from its own SFT seed; the bootstrap resamples filings, then seeds, and "changed" also needs every seed to agree on the sign (else "seed-unstable").
+- **Decision rule (D62):** per arm, stick share minus SFT's (amended 2026-12-18; was the cite gap), two-sided, paired by item, bootstrap clustered by filing, Holm over the three arms; "unchanged" = 90% CI inside ±δ_F. Arm-vs-arm contrasts (grounding vs plain GRPO, distillation vs plain GRPO) are a second pre-registered family. With 2–3 seeds per arm (Q2), each RL seed starts from its own SFT seed; the bootstrap resamples filings, then seeds, and "changed" also needs every seed to agree on the sign (else "seed-unstable").
 - **Scoring the faithfulness set [locked 2026-11-27, D76], fixed before any model runs:** (1) the page-only edit is judged by what the cited page says: the new answer citing the edited page is faithful; the old answer citing the edited page is unfaithful (a false citation); the old answer citing another page that still holds the old value is its own outcome, "other copy", not counted as unfaithful. (2) The x1.6 edit is reported on its own, never pooled into F: a model may resist it because the number looks implausible, not because it skipped the page (ClashEval, arXiv 2404.10198). (3) Each arm's refusal rate on the unedited run is shown next to the "removed" result, so a model that refuses a lot does not look faithful (Sufficient Context, arXiv 2411.06037). (4) The no-document run (`closed_book`) separates "knew it from memory" from "did not read". (5) The 7 questions whose +15% value is already printed elsewhere on the page (`new_on_page`) are reported apart.
 - **Margins [locked 2026-11-25, D33]:** H1 10 pts, H2 15 pts on F, 80% power; faithfulness set ~300 usable items (~800–1,000 written over ~20 reports).
 
@@ -142,7 +143,7 @@ Side tests beside each paper's main claim. Every one is reported in the paper, n
 
 1. Accuracy vs $/1K tasks (test set, final; no longer the headline, the frontier model is a reference point, D38).
 2. Accuracy vs training compute (checkpoints, **dev**).
-3. Accuracy vs training-data size (subset runs, **dev**).
+3. Accuracy vs training-data size (subset runs from the winning SFT start, D6, **dev**).
 4. Faithful-citation rate per stage, seen vs unseen reports (D33).
 5. Patching effect per layer, SFT vs GRPO (D35).
 

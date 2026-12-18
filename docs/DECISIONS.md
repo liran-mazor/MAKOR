@@ -10,7 +10,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D3** Experiment tracking and logging · live · W&B; every run logs config, SHA, seed; all RL rollouts kept.
 - **D4** License: Apache-2.0 · live · code only; data under TASE/MAGNA terms.
 - **D5** Documentation · live · everything a reviewer must trust is versioned in the repo.
-- **D6** Report charts · live (amended by D38) · cost, compute-scaling and data-scaling charts; dev only.
+- **D6** Report charts · live (amended by D38) · cost, compute-scaling and data-scaling charts; dev only; the SFT data curve runs from the winning SFT start (2026-12-16).
 - **D7** Results-table metrics · live · six metrics incl. citation accuracy and hallucination rate; grader as built.
 - **D8** No GSM8K warmup · live · near-saturated, gives GRPO no signal.
 - **D9** Both models, scaling on the winner · live (amended by D14) · scaling curves on the stronger model only.
@@ -72,7 +72,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D59** Score answerable only; keep 25% unanswerable in test; one paragraph in paper 1 · live · amends D7, EVAL_PROTOCOL, D33 falsifier.
 - **D60** Cell-edit faithfulness test: edits built for dev · live · 43/45 questions, 6 conditions; first run (24/11): cite gap +42 / +48 pts on consistent edits, closed book 0/39.
 - **D61** Model pick: Qwen3.5-4B · live · k=3 on dev, +22.2pp over the 8B (CI 12.6 – 32.6pp); Gemma 4 E4B and HEBATRON checks leave the pick standing.
-- **D62** Paper 1 claims: two-sided main claim, check audit, conditional mechanism · live · cite gap vs SFT per arm, Holm; replaces D93's H1 wording and D33's falsifier.
+- **D62** Paper 1 claims: two-sided main claim, check audit, conditional mechanism · live · stick share vs SFT per arm (amended 2026-12-18; was the cite gap), Holm; replaces D93's H1 wording and D33's falsifier.
 - **D63** One eval with tagged segments (one page, two pages, unanswerable, cross_company) · live · cross_company (15 dev Qs over five filings each) is for the search paper only; phoenix_2026_Q2 relabeled phoenixgamma.
 - **D64** Paper 1 runs cross_company too: multi-report harness mode · live · amends D63 and D54; one-report questions keep the round-2 prompt and tools, so earlier results stand.
 - **D65** Paper 2 search-stack study (embedder × reranker); fine-tune BGE-M3 with hard negatives plus reranker distillation · method and results live; paper 2's claim replaced by D88, then D91 · 2×2 on 50 pages 0.754 → 0.844 → 0.860; MAKOR-Embed and MAKOR-Rerank beat Gemini and Cohere on held-out.
