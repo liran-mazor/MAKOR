@@ -119,6 +119,7 @@ $/1K tasks = 1000 × mean over tasks of Σ over turns
 | Paper 3 serving round 5b pod check (D89): f4k + fp8xt on a fresh L40S Secure $1.09/h | $0.50 | measured 2026-12-16; W&B makor-serving c45031f1bb1d |
 | Paper 3 text-search seed 2 (D89): 4B LoRA + Qwen3-Embedding-4B training, held-out scoring, H100 SXM $4.39/h | $12.68 | measured 2026-12-16; W&B makor-search 721152e9c5e4 |
 | Paper 3 image + rerank seed 2 (D89): 4 H100 training runs, rerank held-out scoring, H100 SXM $4.39/h | $31.09 | measured 2026-12-18; W&B makor-search 8db3f4ffc8b0 |
+| Paper 3 FP8 serving repeat (D89): f4k + fp8xt on 3 fresh L40S Secure pods | $1.84 | measured 2026-12-18; W&B makor-serving 580a41dff4f3 |
 | Paper 3 Sonnet text for the training chart pages (D89 program item 7): Claude Sonnet 5.5, Batch API ($1 / $5 per MTok), page + six 2× tiles | $4.95 Anthropic so far (dev check $0.54; 182 of 416 pages $4.41) | measured 2026-12-06; W&B `92f468122f55` |
 | Cohere rerank check (D50 note): 3 models x 45 questions, trial key | $0 | measured 2026-11-20; a reference only, not in the harness |
 | Ingestion vision (D47): Claude Sonnet 5.5 with zoom crops on 307 chart and image-only pages, once, cached | ~$12 at API prices; $0 marginal (run on a Claude subscription) | rough, from subagent token counts (~14K tokens a page); a one-off, not in $/1K |
