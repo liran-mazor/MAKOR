@@ -1,0 +1,30 @@
+# Seed 2 of rerank-qwen3-reranker-4b (D89 plan step 4, 3 seeds per model; Liran 2026-12-18); everything else as the seed-0 config.
+# Paper 3 (D89) rerank specialist: Qwen3-Reranker-4B as a one-logit seq-cls model (D52's
+# copy) with a LoRA and its head trained. Same data, steps, batches, seed and hyperparameters
+# as the one-base LoRA (rerank-4b.yaml). D52's own adapter (r 16, alpha 32, warmup 30 steps,
+# weight decay 0.01; data/processed/rerank_4b_lora) differs from the pair in those.
+# Run: bash runs/runpod/p3_train.sh configs/p3/rerank-qwen3-reranker-4b.yaml
+name: rerank-qwen3-reranker-4b-s2
+kind: rerank
+specialist: true          # slim.train.text_lora: seq-cls, score = the head's logit
+model: tomaarsen/Qwen3-Reranker-4B-seq-cls
+revision: c6e8aa2313bff154ff18e994c084ba1859403434   # main on 2026-12-06
+dtype: bfloat16
+attn: sdpa
+groups_file: rerank_train_negs.jsonl   # 3,398 groups
+pages_file: pages.json
+max_page_tokens: 1792     # in this model's own tokens
+per_step: 4
+negs: 7
+neg_pool: 15
+epochs: 1
+lr: 1.0e-4
+warmup: 0.05
+weight_decay: 0.0
+clip: 1.0
+seed: 2
+lora:
+  r: 32
+  alpha: 32
+  dropout: 0.05
+  target_regex: '.*layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'

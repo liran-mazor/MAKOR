@@ -1,0 +1,18 @@
+# Held-out scoring of seed 2 of the set-A rerank pair (D89 plan step 4; exploratory). Same job as
+# eval-heldout-seeds.yaml, rerank arms only; seeds 0 and 1 are already ranked there.
+# Run: bash runs/runpod/p3_eval.sh configs/p3/eval-heldout-rerank-s2.yaml
+name: heldout-rerank-s2
+batch_tokens: 32768       # padded tokens per forward
+top_k: 100                # pages kept per question by an embed arm
+rerank_top: 50            # candidates per question for a rerank arm
+rerank_sets: [A]          # question sets the rerank arms score; embed arms rank every set
+score_sets: [A]           # sets scored by `report`: A = Haiku's 504 held-out questions
+arms:
+  - name: rerank-4b-s2
+    config: configs/p3/rerank-4b-s2.yaml
+    adapter: data/processed/p3/rerank-4b-s2/adapter
+  - name: rerank-qwen3-reranker-4b-s2
+    config: configs/p3/rerank-qwen3-reranker-4b-s2.yaml
+    adapter: data/processed/p3/rerank-qwen3-reranker-4b-s2/adapter
+compare:
+  - [rerank-4b-s2, rerank-qwen3-reranker-4b-s2]
