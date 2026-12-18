@@ -103,6 +103,21 @@ grid:
   fp8xt: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8,
           quantization: fp8, quantization_config: {ignore: ["visual.*"]},
           kv_cache_memory_bytes: 8589934592}
+
+  # round 6 (2026-12-18, after the FP8 repeat froze fp8xt, before these runs): the rerank cut at
+  # layer 24 on top of fp8xt, with the full-depth rerank LoRA (no retraining: it lost nothing at
+  # layer 24 on dev, D89 rerank-cost test 3). fp8tdm is the control: the same rerank-only steps
+  # and async scheduler at full depth, so the step split is not counted as the depth cut
+  fp8tdm: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8,
+           quantization: fp8, quantization_config: {ignore: ["visual.*"]},
+           kv_cache_memory_bytes: 8589934592, async_scheduling: true,
+           scheduler_cls: slim.serve.sched.MakorAsyncScheduler,
+           additional_config: {makor_sched: {mode: base, exit: {lora: one-rerank, layer: 32}}}}
+  fp8e24: {max_num_batched_tokens: 4096, attention_backend: TRITON_ATTN, kv_cache_dtype: fp8,
+           quantization: fp8, quantization_config: {ignore: ["visual.*"]},
+           kv_cache_memory_bytes: 8589934592, async_scheduling: true,
+           scheduler_cls: slim.serve.sched.MakorAsyncScheduler,
+           additional_config: {makor_sched: {mode: base, exit: {lora: one-rerank, layer: 24}}}}
 jobs:
   A:
     text: configs/p3/text-search-qwen3-embedding-4b.yaml
