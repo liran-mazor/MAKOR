@@ -367,6 +367,8 @@ def main() -> None:
             create_repo(cfg["hf_repo"], private=True, exist_ok=True)
             upload_folder(repo_id=cfg["hf_repo"], folder_path=str(d),
                           path_in_repo=f"{name}/{d.name}",
+                          # PEFT's README names the local start dir, which the Hub rejects
+                          ignore_patterns=["README.md"],
                           commit_message=f"{name} epoch {e}")  # fmt: skip
 
     res = train(cfg, model, exs, val, out, wb.log, a.max_steps, push)
