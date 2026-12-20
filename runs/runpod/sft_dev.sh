@@ -172,9 +172,12 @@ snapshot_download(sys.argv[1], allow_patterns=[sys.argv[2] + '/adapter/*'], loca
 snapshot_download('Qwen/Qwen3.5-4B', revision='851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a',
     local_dir='/models/start')"  # configs/sft/main.yaml
     else  # as sft.sh: the CPT checkpoint + chat vector
-      /venv/bin/python -c "import sys; from huggingface_hub import snapshot_download
+      for t in 1 2 3; do  # xet downloads of the CPT shards failed once mid-file (2026-12-20)
+        HF_HUB_DISABLE_XET=1 /venv/bin/python -c "import sys; from huggingface_hub import snapshot_download
 snapshot_download('LiranMazor/makor-cpt', allow_patterns=[sys.argv[1] + '/*'], local_dir='/models')" \
-        "$START"
+          "$START" && break
+        [ "$t" = 3 ] && exit 1; sleep 30
+      done
       PYTHONPATH=src /venv/bin/python -m slim.train.chat_vector --cpt "/models/$START" \
         --out /models/start > "/out/merge/$run.start.log" 2>&1
     fi
