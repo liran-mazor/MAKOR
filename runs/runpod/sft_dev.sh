@@ -31,6 +31,7 @@ HFILES="data/dev_questions.csv data/dev_cross_company.csv $PROC/context_lines.js
   $PROC/search_test/embed_out/ft-b/dev $ADIR/adapter"
 for f in $HFILES; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
 mkdir -p "$OUT"
+rm -f "$OUT/JOB_DONE" "$OUT/JOB_FAILED"  # a stale marker from an earlier launch ends the poll at once
 # run=start for each run in RUNS, from its config (a run with no config is an error)
 STARTS=$(uv run python -c "import sys, glob
 from slim.train.sft import load_config
