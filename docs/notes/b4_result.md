@@ -81,3 +81,16 @@ Question: P is harder for every untrained system and BM25 drops most, so is the 
 | MAKOR-Embed − untrained hybrid | +10.8 | +10.4 (3.9 – 17.5) |
 
 Reading: matching on word overlap does not shrink the gap; the rewording reading is not supported as measured. The trained model's extra edge on P is about how the pipeline writes beyond word choice (or another P property: narrow page pool, context lines). Crude measure; descriptive.
+
+## Company-clustered sensitivity (post hoc, 2026-12-20)
+
+The cold review asked whether report clusters are the right unit: the 38 dev reports come from 18 companies. Same bootstrap, companies resampled, seeds 0 – 4 (`slim.eval.analyst_ranking b4_issuer`, W&B d52d38319ecc).
+
+| Gap | Δ | Report CI | Company CI (seed 0) |
+|---|---|---|---|
+| MAKOR-Embed − BGE-M3 (primary) | +9.1 | 0.5 – 18.1 | −0.2 – 18.8 |
+| MAKOR stack − untrained hybrid | +6.5 | 0.1 – 13.3 | −0.2 – 12.9 |
+| MAKOR-Embed − untrained hybrid | +10.8 | 3.8 – 18.0 | 4.9 – 16.7 |
+| P − D, primary | +11.1 | 3.1 – 19.3 | 2.2 – 20.2 |
+
+Lower ends of the primary over seeds 0 – 4: −0.1 to −0.3. Reading: consistent with the bias, not settled by B4 alone.

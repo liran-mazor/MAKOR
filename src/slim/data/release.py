@@ -26,6 +26,7 @@ import csv
 import hashlib
 import json
 import random
+import re
 import shutil
 import sys
 from collections import defaultdict
@@ -1749,5 +1750,35 @@ def croissant(stats: dict) -> dict:
     }
 
 
+def pipeline_test() -> dict:
+    """Add paper 2's B4 pipeline-test set (228 questions on the 38 dev reports, never trained on)
+    to the built release: questions, qrels and one run file per ranked system, each run checked
+    against its stored B4 hit@10. Rankings of 3-seed systems are written per seed."""
+    import slim.eval.analyst_ranking as ar
+
+    qs = ar._p_qs()
+    rows = [release_row(q | {"gold": [[p] for p in q["positives"]]}, "pipeline_test") for q in qs]
+    dest = OUT / "pipeline_test"
+    _wjl(dest / "questions.jsonl", rows)
+    _wtext(dest / "qrels.txt", "\n".join(qrels_lines(rows)) + "\n")
+    want = json.loads((ar.A / "b4_result.json").read_text(encoding="utf-8"))["rows"]
+    ranks = ar._p_rankings(qs)
+    out = {}
+    for name, per_seed in ranks.items():
+        got = round(float(ar._hitmat({name: per_seed}, qs, [name])[0].mean()), 4)
+        assert got == want[name]["P_hit@10"], (name, got, want[name]["P_hit@10"])
+        for k, r in enumerate(per_seed):
+            tag = name if len(per_seed) == 1 else f"{name} seed {k}"
+            tag = re.sub(r"[^A-Za-z0-9._-]+", "_", tag).strip("_")
+            lines = [f"{q['id']} Q0 {pid} {i + 1} {len(r[q['id']]) - i} {run_filename(tag)[:-5]}"
+                     for q in qs for i, pid in enumerate(r[q["id"]])]  # fmt: skip
+            _wtext(OUT / "runs" / "pipeline_test" / run_filename(tag), "\n".join(lines) + "\n")
+        out[name] = got
+    print(json.dumps({"questions": len(rows), "runs_checked": out}, indent=1, ensure_ascii=False))
+    return out
+
+
 if __name__ == "__main__":
-    {"build": build, "check": check, "wandb": wandb}[sys.argv[1]](*sys.argv[2:])
+    {"build": build, "check": check, "wandb": wandb, "pipeline_test": pipeline_test}[sys.argv[1]](
+        *sys.argv[2:]
+    )

@@ -21,6 +21,7 @@ Systems, settings, page text and cached page vectors are those of the D65 held-o
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 
@@ -1361,6 +1362,103 @@ def b4_overlap_wandb() -> None:
     print(f"W&B run {rid}")
 
 
+def b4_issuer() -> None:
+    """Post hoc (cold review, 2026-12-20): the B4 gaps with dev questions clustered by issuer
+    (18) instead of by report (38). Same bootstrap, 10K resamples, seeds 0-4."""
+    names = list(SYSTEMS)
+    p = _p_qs()
+    dan, dai = _dev_sets()
+    dev = _dev_rankings(dan + dai)
+    dev_an = {n: [{q["id"]: r[q["id"]] for q in dan} for r in v] for n, v in dev.items()}
+    dev_ai = {n: [{q["id"]: r[q["id"]] for q in dai} for r in v] for n, v in dev.items()}
+    Hp = _hitmat(_p_rankings(p), p, names)
+    H = {"A": _hitmat(dev_an, dan, names), "D": _hitmat(dev_ai, dai, names)}
+    iss = lambda f: re.sub(r"_(20\d\d)_.*$", "", f)  # noqa: E731
+    rp = np.array([q["filing"] for q in p])
+    rx = {"A": np.array([q["filing"] for q in dan]), "D": np.array([q["filing"] for q in dai])}
+    res = {"note": "post hoc; B4 gaps (pipeline minus other set) clustered by issuer",
+           "n_reports": len(set(rx["A"])), "n_issuers": len({iss(f) for f in rx["A"]}),
+           "pairs": {}}  # fmt: skip
+    for base in ("A", "D"):
+        for k, (t, u) in PAIRS.items():
+            i, j = names.index(t), names.index(u)
+            dp, dx = Hp[i] - Hp[j], H[base][i] - H[base][j]
+            row = {"delta": round(float(dp.mean() - dx.mean()), 4)}
+            for unit, f in (("report", lambda a: a), ("issuer", np.vectorize(iss))):
+                gx, gp = f(rx[base]), f(rp)
+                reps = sorted(set(gx))
+                ga = [np.flatnonzero(gx == r) for r in reps]
+                gb = [np.flatnonzero(gp == r) for r in reps]
+                cis = []
+                for s in range(5):
+                    bs = np.array([dp[b].mean() - dx[a].mean() for a, b in _boot(ga, gb, 10000, s)])
+                    cis.append([round(float(v), 4) for v in np.percentile(bs, [2.5, 97.5])])
+                row[unit] = cis
+            res["pairs"][f"P-{base}/{k}"] = row
+    (A / "b4_issuer.json").write_text(json.dumps(res, indent=1), "utf-8")
+    print(json.dumps(res, indent=1))
+
+
+def b2_dev_only() -> None:
+    """Post hoc (cold review, 2026-12-20): all three B2 gap tests on the 38 dev reports only,
+    where both sets were written outside the training pipeline. Report clusters, seed 0."""
+    names = list(SYSTEMS)
+    dan, dai = _dev_sets()
+    dev = _dev_rankings(dan + dai)
+    dev_an = {n: [{q["id"]: r[q["id"]] for q in dan} for r in v] for n, v in dev.items()}
+    dev_ai = {n: [{q["id"]: r[q["id"]] for q in dai} for r in v] for n, v in dev.items()}
+    Ha, Hb = _hitmat(dev_an, dan, names), _hitmat(dev_ai, dai, names)
+    ra, rb = (np.array([q["filing"] for q in s]) for s in (dan, dai))
+    res = {"note": "post hoc; B2 gap tests (AI-written minus analyst) on dev reports only",
+           "tests": _gap_test(Ha, Hb, ra, rb, names, PAIRS)}  # fmt: skip
+    (A / "b2_dev_only.json").write_text(json.dumps(res, indent=1), "utf-8")
+    print(json.dumps(res, indent=1))
+
+
+def b2_dev_only_wandb() -> None:
+    import wandb as wb
+    from slim.eval.track import ENTITY, load_env, run_id
+
+    load_env()
+    res = json.loads((A / "b2_dev_only.json").read_text(encoding="utf-8"))
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    rid = run_id("b2_dev_only", PSHA, DSHA, commit.strip())
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid,
+                  name="analyst-questions/B2-dev-only", group="human-checks",
+                  tags=["b2", "dev", "post-hoc"], resume="allow",
+                  config={"commit": commit.strip(), "seed": 0, "boot": 10000})  # fmt: skip
+    flat = {}
+    for k, v in res["tests"].items():
+        flat |= {f"{k}/diff": v["ai_minus_analyst"], f"{k}/lo": v["ai_minus_analyst_ci95"][0],
+                 f"{k}/hi": v["ai_minus_analyst_ci95"][1]}  # fmt: skip
+    run.summary.update(flat)
+    run.finish()
+    print(f"W&B run {rid}")
+
+
+def b4_issuer_wandb() -> None:
+    import wandb as wb
+    from slim.eval.track import ENTITY, load_env, run_id
+
+    load_env()
+    res = json.loads((A / "b4_issuer.json").read_text(encoding="utf-8"))
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    rid = run_id("pipeline_b4_issuer", PSHA, DSHA, commit.strip())
+    run = wb.init(entity=ENTITY, project="makor-search", id=rid,
+                  name="pipeline-questions/B4-issuer", group="human-checks",
+                  tags=["b4", "dev", "post-hoc"], resume="allow",
+                  config={"commit": commit.strip(), "seeds": [0, 1, 2, 3, 4],
+                          "boot": 10000})  # fmt: skip
+    flat = {}
+    for k, v in res["pairs"].items():
+        flat[f"{k}/delta"] = v["delta"]
+        for unit in ("report", "issuer"):
+            flat |= {f"{k}/{unit}_lo_s0": v[unit][0][0], f"{k}/{unit}_hi_s0": v[unit][0][1]}
+    run.summary.update(flat)
+    run.finish()
+    print(f"W&B run {rid}")
+
+
 def clean_tau() -> None:
     """Post hoc: tau-b and per-system direction without any system that uses a MAKOR model.
     Four 'untrained' rerankers read the MAKOR-Embed hybrid top 20, so they are dropped too."""
@@ -1423,6 +1521,8 @@ if __name__ == "__main__":
     cmds = {"prep": prep, "api": api, "cands": cands, "report": report, "wandb": wandb,
             "clean_tau": clean_tau, "clean_tau_wandb": clean_tau_wandb,
             "b4_overlap": b4_overlap, "b4_overlap_wandb": b4_overlap_wandb,
+            "b4_issuer": b4_issuer, "b4_issuer_wandb": b4_issuer_wandb,
+            "b2_dev_only": b2_dev_only, "b2_dev_only_wandb": b2_dev_only_wandb,
             "b2_prep": b2_prep, "b2_api": b2_api, "b2_cands": b2_cands,
             "b2_report": b2_report, "b2_wandb": b2_wandb, "b3_api": b3_api,
             "b3_wandb": b3_wandb, "b4_prep": b4_prep, "b4_api": b4_api,
