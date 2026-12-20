@@ -976,6 +976,8 @@ def build() -> dict:
     _wcsv(OUT / "runs" / "leaderboard.csv", lb_rows)
     stats["_leaderboard"] = lb_md
 
+    stats["pipeline_test"] = pipeline_files()
+    stats["_runs"]["pipeline_test"] = stats["pipeline_test"]["runs"]
     _wtext(OUT / "sealed_test" / "README.md", SEALED_PLACEHOLDER)
     shutil.copyfile(SCORER, OUT / "makor_search.py")
     _wtext(OUT / "README.md", readme(stats))
@@ -1141,6 +1143,10 @@ ${analyst_yaml}- config_name: sec_letters
   data_files:
   - split: all
     path: sec_letters/system_scores.csv
+- config_name: pipeline_test
+  data_files:
+  - split: dev
+    path: pipeline_test/dev/questions.jsonl
 - config_name: filings
   data_files:
   - split: train
@@ -1296,6 +1302,19 @@ ${analyst_scores}
 
 † ${extra_label}: run after B2's result, rows only (not in its tau).
 
+## Pipeline-test questions
+
+- **What:** ${p_n} Hebrew search questions on the ${p_filings} dev reports (6 each), in
+  `pipeline_test/dev/questions.jsonl` with TREC qrels in `pipeline_test/dev/qrels.txt`. They
+  were written by the unchanged training pipeline (Claude Haiku 5.5 from batches of 12 table
+  pages, same prompt and checks as train) after paper 2's pipeline test (B4) was declared, to
+  compare systems' gains on the pipeline's own questions with their gains on the dev analyst
+  questions about the same reports. Never used for training or model choice. They search the dev
+  corpus (`corpus_split` = `dev`).
+- **Gold:** the page each value is cited from, one slot per page; not hand-checked.
+- **Run files:** `runs/pipeline_test/`, one per system (3-seed systems: one file per seed), each
+  checked against its reported hit@10.
+
 ## SEC-letter questions
 
 - **What:** ${sec_n} Hebrew search questions on the ${sec_filings} dev reports (6 or 7 each),
@@ -1449,7 +1468,8 @@ def readme(stats: dict) -> str:
                     f"{r['questions']:,} | {r['two_page']:,} | {r['gold_slots']:,} | "
                     f"{r['published']} |")  # fmt: skip
     names = {"dev": "dev", "held_out": "held_out", "analyst_held_out": "analyst held_out",
-             "analyst_dev": "analyst dev", "sec_letters": "sec_letters"}  # fmt: skip
+             "analyst_dev": "analyst dev", "sec_letters": "sec_letters",
+             "pipeline_test": "pipeline_test"}  # fmt: skip
     runs = ", ".join(f"{names[k]} {n}" for k, n in stats["_runs"].items())
     status = "released" if ANALYST_CLEARED else "pending license check"
     yaml = ("- config_name: analyst\n  data_files:\n  - split: held_out\n"
@@ -1463,7 +1483,10 @@ def readme(stats: dict) -> str:
     cmp_md = "\n".join(f"- {name}: {d:+.1f} (CI {lo:.1f} – {hi:.1f})"
                        for name, d, lo, hi in SEALED_CMP)  # fmt: skip
     sec = stats["sec_letters"]
+    p = stats.get("pipeline_test", {"questions": 0, "filings": 0})
     return README.substitute(
+        p_n=p["questions"],
+        p_filings=p["filings"],
         sec_n=sec["questions"],
         sec_filings=sec["filings"],
         sec_gold=sec["gold_pages"],
@@ -1712,6 +1735,9 @@ def croissant(stats: dict) -> dict:
         files += [(f"analyst/{s}/questions.jsonl", f"analyst_{s}_questions", A_FIELDS)
                   for s in ANALYST]  # fmt: skip
     files.append(("sec_letters/dev/questions.jsonl", "sec_letters_dev_questions", S_FIELDS))
+    if "pipeline_test" in stats:
+        files.append(("pipeline_test/dev/questions.jsonl", "pipeline_test_dev_questions",
+                      Q_FIELDS | {"corpus_split": "sc:Text"}))  # fmt: skip
     for fid, rid, fields in files:
         dist.append({"@type": "cr:FileObject", "@id": fid, "name": fid, "contentUrl": fid,
                      "encodingFormat": "application/jsonlines",
@@ -1729,6 +1755,7 @@ def croissant(stats: dict) -> dict:
     n = sum(stats[s]["questions"] for s in SPLITS)
     n += sum(stats[f"analyst_{s}"]["questions"] for s in ANALYST) if ANALYST_CLEARED else 0
     n += stats["sec_letters"]["questions"]
+    n += stats.get("pipeline_test", {}).get("questions", 0)
     return {
         "@context": CROISSANT_CONTEXT,
         "@type": "sc:Dataset",
@@ -1750,32 +1777,49 @@ def croissant(stats: dict) -> dict:
     }
 
 
-def pipeline_test() -> dict:
-    """Add paper 2's B4 pipeline-test set (228 questions on the 38 dev reports, never trained on)
-    to the built release: questions, qrels and one run file per ranked system, each run checked
-    against its stored B4 hit@10. Rankings of 3-seed systems are written per seed."""
+def pipeline_files() -> dict:
+    """Write paper 2's B4 pipeline-test set (228 questions on the 38 dev reports, never trained
+    on) into the release as pipeline_test/dev/: questions (searching the dev corpus), qrels and
+    one run file per ranked system, each run checked against its stored B4 hit@10. Rankings of
+    3-seed systems are written per seed."""
     import slim.eval.analyst_ranking as ar
 
     qs = ar._p_qs()
-    rows = [release_row(q | {"gold": [[p] for p in q["positives"]]}, "pipeline_test") for q in qs]
-    dest = OUT / "pipeline_test"
+    rows = [release_row(q | {"gold": [[p] for p in q["positives"]]}, "pipeline_test")
+            | {"corpus_split": "dev"} for q in qs]  # fmt: skip
+    dest = OUT / "pipeline_test" / "dev"
     _wjl(dest / "questions.jsonl", rows)
     _wtext(dest / "qrels.txt", "\n".join(qrels_lines(rows)) + "\n")
     want = json.loads((ar.A / "b4_result.json").read_text(encoding="utf-8"))["rows"]
-    ranks = ar._p_rankings(qs)
-    out = {}
-    for name, per_seed in ranks.items():
+    rdir = OUT / "runs" / "pipeline_test"
+    checked = {}
+    for name, per_seed in ar._p_rankings(qs).items():
         got = round(float(ar._hitmat({name: per_seed}, qs, [name])[0].mean()), 4)
         assert got == want[name]["P_hit@10"], (name, got, want[name]["P_hit@10"])
         for k, r in enumerate(per_seed):
             tag = name if len(per_seed) == 1 else f"{name} seed {k}"
             tag = re.sub(r"[^A-Za-z0-9._-]+", "_", tag).strip("_")
-            lines = [f"{q['id']} Q0 {pid} {i + 1} {len(r[q['id']]) - i} {run_filename(tag)[:-5]}"
+            lines = [f"{q['id']} Q0 {pid} {i + 1} {len(r[q['id']]) - i} {tag}"
                      for q in qs for i, pid in enumerate(r[q["id"]])]  # fmt: skip
-            _wtext(OUT / "runs" / "pipeline_test" / run_filename(tag), "\n".join(lines) + "\n")
-        out[name] = got
-    print(json.dumps({"questions": len(rows), "runs_checked": out}, indent=1, ensure_ascii=False))
-    return out
+            _wtext(rdir / run_filename(tag), "\n".join(lines) + "\n")
+        checked[name] = got
+    return {"questions": len(rows), "filings": len({q["filing"] for q in qs}),
+            "runs": len(list(rdir.glob("*.trec"))), "checked_hit@10": checked}  # fmt: skip
+
+
+def pipeline_test() -> dict:
+    """Add the pipeline-test set to an already built release and re-render README and
+    Croissant from the saved build stats (no full rebuild)."""
+    stats = json.loads((HF / "build_stats.json").read_text(encoding="utf-8"))
+    stats["pipeline_test"] = pipeline_files()
+    stats["_runs"]["pipeline_test"] = stats["pipeline_test"]["runs"]
+    _wtext(OUT / "README.md", readme(stats))
+    (OUT / "croissant.json").write_text(
+        json.dumps(croissant(stats), indent=1, ensure_ascii=False), encoding="utf-8"
+    )
+    _wtext(HF / "build_stats.json", json.dumps(stats, indent=1, ensure_ascii=False))
+    print(json.dumps(stats["pipeline_test"], indent=1, ensure_ascii=False))
+    return stats["pipeline_test"]
 
 
 if __name__ == "__main__":
