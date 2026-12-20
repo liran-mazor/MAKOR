@@ -4,12 +4,14 @@
 # ft-b embedder + the D70 0.6B reranker 06b-s0) on all single-report dev questions (accuracy,
 # right-and-cited), then the frozen celledit run (D60 edit test, D62 cite gap). Models: the
 # instruct model (the SFT start, dose 0 of this stage) and each SFT run, its LoRA adapter
-# (<REPO>/<run>/adapter) merged into the start model on the pod (slim.train.sft_merge). Plumbing as cpt_dev_celledit.sh:
+# (<REPO>/<run>/adapter) merged into its own start on the pod (slim.train.sft_merge): the instruct
+# model, or a CPT checkpoint + chat vector rebuilt as in sft.sh (start: in configs/sft/*.yaml,
+# matched by name). Plumbing as cpt_dev_celledit.sh:
 # detached job, one done-marker per model and test, records pushed to a private HF dataset as
 # each finishes, /out pulled every POLL s into data/processed/sft/dev/, pod terminated at the end,
 # on MAX_H, or on exit, plus the on-pod backstops. JAIL=0 (D57).
 # Run: bash runs/runpod/sft_dev.sh
-#   env: RUNS (sft-main; instruct-start runs only for now), MAX_H (6), GPUS (NVIDIA L40S),
+#   env: RUNS (sft-main), MAX_H (6), GPUS (NVIDIA L40S),
 #        CLOUD (COMMUNITY), POLL (300), REPO (LiranMazor/makor-sft), ADAPTER (06b-s0, D70),
 #        INSTRUCT (1), OUT, HF_DATASET (LiranMazor/makor-sft-dev, private)
 # Needs RUNPOD_API_KEY and HF_TOKEN in .env.
@@ -29,6 +31,13 @@ HFILES="data/dev_questions.csv data/dev_cross_company.csv $PROC/context_lines.js
   $PROC/search_test/embed_out/ft-b/dev $ADIR/adapter"
 for f in $HFILES; do [ -e "$f" ] || { echo "missing $f"; exit 1; }; done
 mkdir -p "$OUT"
+# run=start for each run in RUNS, from its config (a run with no config is an error)
+STARTS=$(uv run python -c "import sys, glob
+from slim.train.sft import load_config
+cs = [load_config(f) for f in glob.glob('configs/sft/*.yaml') if not f.endswith('teacher.yaml')]
+cfgs = {c['name']: c['start'] for c in cs}
+print(' '.join(r + '=' + cfgs[r] for r in sys.argv[1].split()))" "$RUNS" | tr -d '\r')
+echo "starts: $STARTS"
 CODE="src/slim runs/runpod/sft_dev.sh runs/runpod/pod.sh"
 SHA=$(git rev-parse HEAD)$([ -z "$(git status --porcelain -- $CODE)" ] || echo -dirty)
 { echo "# $SHA"; git status --porcelain -- $CODE; git diff HEAD -- $CODE; } > "$OUT/code.diff"
@@ -45,9 +54,9 @@ done
 { grep -E '^HF_TOKEN=' .env | tr -d '\r'; echo "HF_DATASET=$HF_DATASET"; } | "${SSH[@]}" "cat > /app/.env"
 "${SSH[@]}" "cat > /app/job.sh" <<'EOF'
 #!/usr/bin/env bash
-# on the pod: bash /app/job.sh "RUNS" REPO MAX_H KEEP ADIR INSTRUCT
+# on the pod: bash /app/job.sh "RUNS" REPO MAX_H KEEP ADIR INSTRUCT "STARTS"
 set -uo pipefail
-RUNS=$1 REPO=$2 MAX_H=$3 KEEP=$4 ADIR=$5 INSTRUCT=$6
+RUNS=$1 REPO=$2 MAX_H=$3 KEEP=$4 ADIR=$5 INSTRUCT=$6 STARTS=$7
 step() { echo "[$(date -u +%FT%TZ)] $*"; }
 cd /app
 set -a; . ./.env; set +a
@@ -155,9 +164,19 @@ for run in $RUNS; do
     /venv/bin/python -c "import sys; from huggingface_hub import snapshot_download
 snapshot_download(sys.argv[1], allow_patterns=[sys.argv[2] + '/adapter/*'], local_dir='/models')" \
       "$REPO" "$run"
-    /venv/bin/python -c "from huggingface_hub import snapshot_download
+    START=$(tr ' ' '\n' <<< "$STARTS" | sed -n "s|^$run=||p")
+    step "$run: start $START"
+    if [ "$START" = instruct ]; then
+      /venv/bin/python -c "from huggingface_hub import snapshot_download
 snapshot_download('Qwen/Qwen3.5-4B', revision='851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a',
-    local_dir='/models/start')"  # the start of every run in RUNS (configs/sft/main.yaml)
+    local_dir='/models/start')"  # configs/sft/main.yaml
+    else  # as sft.sh: the CPT checkpoint + chat vector
+      /venv/bin/python -c "import sys; from huggingface_hub import snapshot_download
+snapshot_download('LiranMazor/makor-cpt', allow_patterns=[sys.argv[1] + '/*'], local_dir='/models')" \
+        "$START"
+      PYTHONPATH=src /venv/bin/python -m slim.train.chat_vector --cpt "/models/$START" \
+        --out /models/start > "/out/merge/$run.start.log" 2>&1
+    fi
     PYTHONPATH=src /venv/bin/python -m slim.train.sft_merge /models/start \
       "/models/$run/adapter" /models/merged > "/out/merge/$run.log" 2>&1
   ); then model "$run" /models/merged; else step "$run: merge FAILED"; tail -5 "/out/merge/$run.log"; fi
@@ -169,7 +188,7 @@ touch /out/JOB_DONE
 sleep 1800  # the laptop pulls and terminates first; this is the backstop
 selfremove
 EOF
-"${SSH[@]}" "setsid nohup bash /app/job.sh '$RUNS' '$REPO' '$MAX_H' '$KEEP' '$ADIR' '$INSTRUCT' > /out/job.log 2>&1 < /dev/null &"
+"${SSH[@]}" "setsid nohup bash /app/job.sh '$RUNS' '$REPO' '$MAX_H' '$KEEP' '$ADIR' '$INSTRUCT' '$STARTS' > /out/job.log 2>&1 < /dev/null &"
 echo "job started detached on pod $POD; pulling /out every ${POLL}s"
 
 pull() { "${SSH[@]}" "cd /out && tar czf - ." 2>/dev/null | tar xzf - -C "$OUT" 2>/dev/null; }
