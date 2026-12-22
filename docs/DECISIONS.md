@@ -26,15 +26,15 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D16** Reasoning mode: on by default, its cost measured · live · thinking tokens count toward cost.
 - **D17** Full-lifecycle ablation ladder · live (supersedes D11; corpus rule superseded by D26) · each stage a measured rung.
 - **D18** Lifecycle logging and the ladder chart · live · capture everything a run produces only once; entropy alarm on the on-policy arms (2026-12-15).
-- **D19** RL method: GRPO with checker rewards · live · no critic; every answer checkable, so no DPO.
+- **D19** RL method: GRPO with checker rewards · live · no critic; every answer checkable, so no DPO; turn cap stays 12 in RL; reward is one pass/fail grade, no format term, no −1 (2026-12-22).
 - **D20** Slice tools, source kinds, how the parser is chosen · live (parser settled by D45) · search, read_page, python.
 - **D21** Phase 1 split into 1 and 1b · live · slice done 2026-10-15; scale-and-freeze phase to ~15 Jan.
 - **D22** Parser matching rule, set before any parser output · live · three levels: found, beside label, full cell.
 - **D23** Three training arms (arXiv 2609.17848) · live · SFT only, GRPO only, SFT then GRPO. Arms redrawn by D93 (GRPO only to Q3).
-- **D24** Research additions mapped to current practice · live (D24.4 amended by D38; D24.5 superseded by D26) · sub-items D24.1–D24.9.
+- **D24** Research additions mapped to current practice · live (D24.4 amended by D38; D24.5 superseded by D26; D24.8's per-reward normalization moot by D19, 2026-12-22) · sub-items D24.1–D24.9.
 - **D25** Ingestion: label pages, vision once on chart and image pages · live · offline, cached, same parse for every model.
 - **D26** Continued pretraining on public Phoenix filings, seen and unseen slices · live · supersedes D24.5 and D17's corpus rule.
-- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B, confirmed by a dev contest vs Qwen3.5-397B (69.7% vs 57.0%, 2026-12-08); teacher data v3: 4,083 kept of 8,079 after dropping 139 refusals that followed a rejected answer (2026-12-16).
+- **D27** SFT uses logit distillation from a same-tokenizer teacher · live · top-k KL; Qwen3.6-27B, confirmed by a dev contest vs Qwen3.5-397B (69.7% vs 57.0%, 2026-12-08); teacher data v3: 4,083 kept of 8,079 after dropping 139 refusals that followed a rejected answer (2026-12-16); dev ablations: less data costs accuracy, the citation filter and teacher odds show no gain; RL starts from SFT-main (2026-12-22).
 - **D28** Publication target: ACL/EMNLP 2027 workshop, plus arXiv · live in part · release rule stands; question replaced by D33, venue by D29/D40, approval by D44.
 
 ## Research framing (Nov 2026)
@@ -72,7 +72,7 @@ To add a decision, write `docs/decisions/D<n>.md` with the next number and add o
 - **D59** Score answerable only; keep 25% unanswerable in test; one paragraph in paper 1 · live · amends D7, EVAL_PROTOCOL, D33 falsifier.
 - **D60** Cell-edit faithfulness test: edits built for dev · live · 43/45 questions, 6 conditions; first run (24/11): cite gap +42 / +48 pts on consistent edits, closed book 0/39.
 - **D61** Model pick: Qwen3.5-4B · live · k=3 on dev, +22.2pp over the 8B (CI 12.6 – 32.6pp); Gemma 4 E4B and HEBATRON checks leave the pick standing.
-- **D62** Paper 1 claims: two-sided main claim, check audit, conditional mechanism · live · stick share vs SFT per arm (amended 2026-12-18; was the cite gap), Holm; replaces D93's H1 wording and D33's falsifier.
+- **D62** Paper 1 claims: two-sided main claim, check audit, conditional mechanism · live · stick share vs SFT per arm (amended 2026-12-18; was the cite gap), Holm, no "unchanged" margin (2026-12-21); replaces D93's H1 wording and D33's falsifier.
 - **D63** One eval with tagged segments (one page, two pages, unanswerable, cross_company) · live · cross_company (15 dev Qs over five filings each) is for the search paper only; phoenix_2026_Q2 relabeled phoenixgamma.
 - **D64** Paper 1 runs cross_company too: multi-report harness mode · live · amends D63 and D54; one-report questions keep the round-2 prompt and tools, so earlier results stand.
 - **D65** Paper 2 search-stack study (embedder × reranker); fine-tune BGE-M3 with hard negatives plus reranker distillation · method and results live; paper 2's claim replaced by D88, then D91 · 2×2 on 50 pages 0.754 → 0.844 → 0.860; MAKOR-Embed and MAKOR-Rerank beat Gemini and Cohere on held-out.

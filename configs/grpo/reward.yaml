@@ -1,0 +1,4 @@
+# GRPO reward settings (D19, D55); read by slim.rewards.outcome callers.
+max_pages: 3          # more cited pages scores 0 (citation spraying); kept teacher episodes: 3,202 cite 1, 264 cite 2, 16 cite 3, 1 cites 4
+trivial: [0, 1, 2, 100, 1000, 1000000, 1000000000]   # code literals exempt from the grounding check (unit and scale factors)
+scales: [1, 1000, 0.001, 1000000, 0.000001, 100, 0.01]  # rescales allowed when matching a code literal to a cited page
